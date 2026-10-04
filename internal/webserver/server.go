@@ -48,7 +48,7 @@ import (
 )
 
 // Version matches app.py's __version__ (shown on Settings).
-const Version = "1.0.0"
+const Version = "1.0.1"
 
 // Server is the whole web layer: configuration, templates, job registries
 // and in-memory caches. One per process.

@@ -3,6 +3,7 @@
 # legacy locations (pre-restructure builds dropped binaries at the repo root)
 /parser
 /overwatch
+/cmd/parser/parser
 parser.exe
 overwatch.exe
 

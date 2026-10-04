@@ -31,9 +31,7 @@ Nothing is uploaded, you don't need an account, and it works offline. On Windows
 
 ## Quick start
 
-<!-- MAINTAINER: replace <RELEASES-URL> with the real releases page before publishing. -->
-
-**Windows:** download **`CS2Viewer-Setup-<version>.exe`** from <RELEASES-URL> and run it.
+**Windows:** download **`CS2Viewer-Setup-<version>.exe`** from [the releases page](https://github.com/jmc1805/AnotherCSDemoViewer/releases/latest) and run it.
 There's nothing else to install, and the app opens in its own window. The installer isn't
 code-signed, so Windows may say *"Windows protected your PC"*. If it does, click **More info
 → Run anyway**.
