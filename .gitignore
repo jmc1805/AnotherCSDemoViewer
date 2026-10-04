@@ -6,7 +6,7 @@
 parser.exe
 overwatch.exe
 
-# ── Python / Flask ────────────────────────────────────────────────────────────
+# ── Python (developer tools only: smoke_pages, fonts_test, linuxtest) ─────────
 __pycache__/
 *.py[cod]
 *$py.class
@@ -40,7 +40,7 @@ tools/node_modules/
 tools/work/
 tools/package-lock.json
 
-# ── Desktop build output (tools/build_desktop.py) ─────────────────────────────
+# ── Desktop build output (tools/builddesktop) ─────────────────────────────────
 /build/
 /dist/
 

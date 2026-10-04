@@ -5,8 +5,8 @@
  * Covers the three names one map has - raw, canonical, label - and the
  * legacy `de_dust` → `de_dust2` alias that keeps matches parsed by earlier
  * versions grouping and rendering as Dust II. The last block asserts this
- * module and its server-side twin maps.py carry the same tables, since the
- * two are duplicated by necessity.
+ * module and its server-side twin internal/maps/maps.go carry the same tables,
+ * since the two are duplicated by necessity.
  */
 // maps.logic.js is a UMD classic script (loaded via <script src> in every page
 // that names a map), so load it as CJS here - same pattern as the other logic
@@ -59,21 +59,29 @@ eq(M.radarUrl('de_mirage'), '/radar/de_mirage.png', 'unaliased radar');
 ok(M.radarUrl('de_nuke').indexOf('/static/map/') < 0,
    'radar URLs go through the route so the alias can be resolved server-side');
 
-// ── parity with maps.py, which must carry the same tables ─────────────────────
-// The two files are duplicated because the browser cannot import Python; this
-// reads the module as text rather than running it, so the test needs no
-// Python interpreter.
-const py = readFileSync(new URL('../maps.py', import.meta.url), 'utf8');
-Object.keys(M.MAP_ALIASES).forEach(raw => {
-    ok(new RegExp(`'${raw}':\\s*'${M.MAP_ALIASES[raw]}'`).test(py),
-       `maps.py carries the same alias ${raw} → ${M.MAP_ALIASES[raw]}`);
-});
-Object.keys(M.MAP_LABELS).forEach(canon => {
-    ok(new RegExp(`'${canon}':\\s*'${M.MAP_LABELS[canon]}'`).test(py),
-       `maps.py carries the same label ${canon} → ${M.MAP_LABELS[canon]}`);
-});
-ok(/MAP_PREFIXES\s*=\s*\('de_', 'cs_', 'ar_'\)/.test(py),
-   'maps.py strips the same name prefixes');
+// ── parity with internal/maps/maps.go, which must carry the same tables ──────
+// The two are duplicated because the browser cannot import Go; this reads the
+// Go source as text rather than running it, so the test needs no toolchain.
+// Compared as sets in BOTH directions - an entry only one side has is exactly
+// the drift this exists to catch. (The server twin was maps.py until the
+// Python app was retired.)
+const goSrc = readFileSync(new URL('../internal/maps/maps.go', import.meta.url), 'utf8');
+const goBlock = (start) => {
+    const i = goSrc.indexOf(start);
+    ok(i >= 0, `maps.go still declares ${start}`);
+    return i < 0 ? '' : goSrc.slice(i, goSrc.indexOf('\n}', i));
+};
+const goAliases = {};
+for (const [, raw, canon] of goBlock('var mapAliasPairs').matchAll(/\{"([^"]+)",\s*"([^"]+)"\}/g)) goAliases[raw] = canon;
+const goLabels = {};
+for (const [, canon, label] of goBlock('var MapLabels').matchAll(/"([^"]+)":\s*"([^"]+)"/g)) goLabels[canon] = label;
+const sameTable = (js, go) => JSON.stringify(Object.entries(js).sort()) === JSON.stringify(Object.entries(go).sort());
+ok(sameTable(M.MAP_ALIASES, goAliases),
+   `maps.go carries the same aliases: js ${JSON.stringify(M.MAP_ALIASES)}, go ${JSON.stringify(goAliases)}`);
+ok(sameTable(M.MAP_LABELS, goLabels),
+   `maps.go carries the same labels: js ${JSON.stringify(M.MAP_LABELS)}, go ${JSON.stringify(goLabels)}`);
+ok(/var MapPrefixes = \[\]string\{"de_", "cs_", "ar_"\}/.test(goSrc),
+   'maps.go strips the same name prefixes');
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

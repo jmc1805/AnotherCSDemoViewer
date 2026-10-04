@@ -1,9 +1,9 @@
 # build.ps1 - Windows equivalent of build.sh. Keep the two in lockstep
-# (same Go targets).
+# (same Go targets, same order).
 #
 #   powershell -ExecutionPolicy Bypass -File build.ps1 [options]
 #
-# Builds the Go binaries (parser, overwatch) into bin/ - the whole app.
+# Builds every Go binary the app is made of into bin\.
 param(
     [switch]$Help
 )
@@ -14,8 +14,14 @@ function Show-Usage {
     Write-Host @"
 Usage: build.ps1 [options]
 
-Builds the Go binaries (parser, overwatch) into bin/ - that's the whole app
-(2D viewer, match stats, Players, and the Overwatch layer).
+Builds the app into bin\:
+  server.exe      the web app, for a browser tab   (run.bat starts it)
+  desktop.exe     the same app in its own window
+  parser.exe      reads a .dem into match data     (run by the server on upload)
+  overwatch.exe   the trust analysis's 2nd pass    (run by the server)
+  assetindex.exe  tints + indexes extracted icons  (run by tools\extract_ui_assets.*)
+
+For a packaged release (dist\, installer) use: go run ./tools/builddesktop
 
 Options:
   -Help   Show this help and exit.
@@ -31,11 +37,11 @@ function Invoke-Checked {
 }
 
 Write-Host "Downloading dependencies..."
-Invoke-Checked 'go mod tidy' { go mod tidy }
+Invoke-Checked 'go mod download' { go mod download }
 New-Item -ItemType Directory -Force -Path (Join-Path $PSScriptRoot 'bin') | Out-Null
-Write-Host "Building parser..."
-Invoke-Checked 'go build parser' { go build -o bin/parser.exe ./cmd/parser }
-Write-Host "Building overwatch extractor..."
-Invoke-Checked 'go build overwatch' { go build -o bin/overwatch.exe ./cmd/overwatch }
+foreach ($name in @('server', 'desktop', 'parser', 'overwatch', 'assetindex')) {
+    Write-Host "Building $name..."
+    Invoke-Checked "go build $name" { go build -o "bin/$name.exe" "./cmd/$name" }
+}
 
-Write-Host "Done. Binaries: $PSScriptRoot\bin\parser.exe, $PSScriptRoot\bin\overwatch.exe"
+Write-Host "Done. Start the app with run.bat (browser) or bin\desktop.exe (window)."

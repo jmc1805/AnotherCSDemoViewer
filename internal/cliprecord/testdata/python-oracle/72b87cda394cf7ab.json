@@ -1,0 +1,5 @@
+{
+  "test": "TestForbiddenTokensAreTheSourceList",
+  "request": "import json, clip_record\nprint(json.dumps(list(clip_record._FORBIDDEN_TOKENS)))\u0000null",
+  "output": "[\"connect \", \"connect_\", \"matchmaking\", \"mm_\", \"retry\"]\r\n"
+}

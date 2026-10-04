@@ -22,7 +22,7 @@
  *
  * Loaded for every page by templates/_shell.html, ahead of each page's own
  * {% block head %}, so a page can still override. The tier colours are the
- * in-game Premier rating bands and are mirrored server-side by app.py's
+ * in-game Premier rating bands and are mirrored server-side by internal/webserver's
  * _ow_band_tier() (which colours rank *ranges* for the Overwatch dashboard)
  * and client-side by MatchHeroLogic.premierTier() (which picks the class).
  */
@@ -131,7 +131,7 @@
  *
  * CS2 ships ONE grey parallelogram and wash-colours it per tier at runtime
  * (panorama/images/icons/ui/premier_rating_bg_large.svg +
- * rating_emblem.vcss_c); assetindex.py (tint_premier) flattens that multiply
+ * rating_emblem.vcss_c); internal/assets (TintPremier) flattens that multiply
  * into seven files and static/assets.js hands them here as --rank-banner-N,
  * adding .has-premier-banner to <html>. Everything below is therefore gated on
  * that class: with static/assets/ absent - the default state - not one rule

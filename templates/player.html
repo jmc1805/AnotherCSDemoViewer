@@ -169,17 +169,17 @@
         <div class="ow-feat-row">
             <span class="ofname" title="Time from first spotting the eventual victim to this player's first shot at them">Time to shoot (s)</span>
             <span class="ofval">{{ '%.2f'|format(p.timing.time_to_shoot) if p.timing.time_to_shoot is not none else '-' }}</span>
-            <span class="ofpct">{% if rt.time_to_shoot is not none %}ranked avg {{ '%.2f'|format(rt.time_to_shoot) }}{% endif %}</span>
+            <span class="ofpct">{% if rt.time_to_shoot is defined and rt.time_to_shoot is not none %}ranked avg {{ '%.2f'|format(rt.time_to_shoot) }}{% endif %}</span>
         </div>
         <div class="ow-feat-row">
             <span class="ofname" title="Time from first spotting the eventual victim to landing the first hit on them">Time to damage (s)</span>
             <span class="ofval">{{ '%.2f'|format(p.timing.time_to_damage) if p.timing.time_to_damage is not none else '-' }}</span>
-            <span class="ofpct">{% if rt.time_to_damage is not none %}ranked avg {{ '%.2f'|format(rt.time_to_damage) }}{% endif %}</span>
+            <span class="ofpct">{% if rt.time_to_damage is defined and rt.time_to_damage is not none %}ranked avg {{ '%.2f'|format(rt.time_to_damage) }}{% endif %}</span>
         </div>
         <div class="ow-feat-row">
             <span class="ofname" title="Time from first spotting the eventual victim to killing them">Time to kill (s)</span>
             <span class="ofval">{{ '%.2f'|format(p.timing.time_to_kill) if p.timing.time_to_kill is not none else '-' }}</span>
-            <span class="ofpct">{% if rt.time_to_kill is not none %}ranked avg {{ '%.2f'|format(rt.time_to_kill) }}{% endif %}</span>
+            <span class="ofpct">{% if rt.time_to_kill is defined and rt.time_to_kill is not none %}ranked avg {{ '%.2f'|format(rt.time_to_kill) }}{% endif %}</span>
         </div>
         {% if p.timing.spotted_acc %}
         <div class="ow-feat-note" style="margin-top:8px">Spotted accuracy by weapon type</div>
@@ -216,6 +216,7 @@
 <script src="{{ url_for('static', filename='match2d.js') }}"></script>
 <script src="{{ url_for('static', filename='utilfx.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='utilfx.js') }}"></script>
+<script src="{{ url_for('static', filename='maplayers.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='viewport.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='viewport.js') }}"></script>
 <script src="{{ url_for('static', filename='chunks.logic.js') }}"></script>
@@ -249,7 +250,7 @@ if (window.Assets) Assets.load().then(ok => {
 });
 
 // Cross-match highlight reel: multi-kills/aces, clutch wins, high-impact
-// single kills (analysis/highlights.py), each with an inline Instant Replay
+// single kills (internal/analysis/highlights), each with an inline Instant Replay
 // preview (static/instantreplay.js) - same widget the Overwatch tab uses.
 const playerName = {{ p.name|tojson }};
 const HL_TYPE_LABEL = { multikill: 'Multi-kill', clutch: 'Clutch', impact_kill: 'Kill' };
@@ -268,7 +269,7 @@ fetch('/player/' + encodeURIComponent(playerName) + '/highlights')
         if (!rows.length) { hlList.innerHTML = '<span class="mono" style="color:var(--dimmer)">No highlights yet.</span>'; return; }
         // Rows arrive already grouped by match (newest first) and ordered by
         // priority within each match - clutches, then multi-kills, then
-        // impact kills (analysis/highlights.py's highlight_sort_key), so the
+        // impact kills (internal/analysis/highlights' highlightSortKey), so the
         // PER_MATCH cap below hides the least interesting rows rather than
         // whatever happened late in the match. Walk them in order and open a
         // new group header whenever the match changes.

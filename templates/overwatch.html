@@ -3,6 +3,12 @@
 
 {% block head %}
 <style>
+    .bl-state { font-size: 11px; color: var(--text); }
+    .bl-state .bl-num { color: var(--accent); }
+    .bl-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
+    .bl-log { margin-top: 10px; padding: 8px 10px; background: var(--bg); border-radius: var(--radius-sm);
+              font-size: 10px; color: var(--dimmer); max-height: 120px; overflow-y: auto; white-space: pre-wrap; }
+    .bl-log.err { color: var(--loss); }
     .topbar { background: var(--surface); border-bottom: 1px solid var(--border); display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; padding: 14px 24px; position: sticky; top: 0; z-index: 90; }
     .topbar-title { font-size: 18px; font-weight: 800; letter-spacing: 3px; text-transform: uppercase; color: white; }
     .topbar-count { font-family: var(--font-mono); font-size: 12px; color: var(--text); }
@@ -143,7 +149,7 @@
        static/rankbadge.css's, so this page and every rank badge in the app
        share one palette; only the rules are repeated, because they have to be
        declared after .band-cell / .bband / .card-band to win on equal
-       specificity. The class is server-assigned (app.py `_ow_band_tier`) and
+       specificity. The class is server-assigned (internal/webserver `owBandTier`) and
        empty for Competitive/Wingman skill groups. */
     .p-gray   { color: var(--rank-p-gray); }
     .p-lblue  { color: var(--rank-p-lblue); }
@@ -235,7 +241,7 @@
                     <td class="num mono {% if s.n_high %}n-high{% else %}dimcell{% endif %}">{{ s.n_high or '·' }}</td>
                     <td class="num mono {% if s.n_elevated %}n-elev{% else %}dimcell{% endif %}">{{ s.n_elevated or '·' }}</td>
                     <td>
-                        {%- for f in s.persistent[:3] %}<span class="pers-pill">{{ f.label }} ×{{ f.n }}</span>{% endfor -%}
+                        {%- for f in s.persistent[:3] %}<span class="pers-pill" title="flagged (p ≤ 0.01) in {{ f.n }} of {{ f.of }} matches where it was measured - chance for a clean player: {{ f.p }}">{{ f.label }} ×{{ f.n }}/{{ f.of }}</span>{% endfor -%}
                         {%- if s.persistent|length > 3 %}<span class="pers-more">+{{ s.persistent|length - 3 }} more</span>{% endif -%}
                         {%- if not s.persistent %}<span class="mono dimcell">-</span>{% endif -%}
                     </td>
@@ -251,7 +257,7 @@
         </table>
     </div>
     <div class="empty-state" id="no-results" style="display:none"><span class="big">NO PLAYERS</span><p>No players match the filter</p></div>
-    <p class="footnote">Priority ranks cross-match <b>persistence</b> (same indicator ≥99th percentile for the player's rank band in ≥2 matches) above one-off spikes, then per-match HIGH/ELEVATED counts and anomaly magnitude. Everything here is <b>evidence for review, never a verdict</b> - legit players hit outliers too, and soft-cheat signal only becomes meaningful when aggregated over many matches (~70+ kills). Labeled professionals and pro matches are pinned to priority 0. Expand a row for pooled cross-match evidence (own-history confidence interval) on each persistent indicator.</p>
+    <p class="footnote">Priority ranks cross-match <b>persistence</b> (the same indicator flagged at p ≤ 0.01 in more of the player's matches than a clean player reaches 95% of the time, corrected for how many indicators could have persisted) above one-off spikes, then per-match HIGH/ELEVATED counts and anomaly magnitude. Everything here is <b>evidence for review, never a verdict</b> - legit players hit outliers too, and soft-cheat signal only becomes meaningful when aggregated over many matches (~70+ kills). Labeled professionals and pro matches are pinned to priority 0. Expand a row for pooled cross-match evidence (own-history confidence interval) on each persistent indicator.</p>
 </div>
 
 <div>
@@ -314,6 +320,31 @@
     </div>
 
     <div class="panel">
+        <h3>Baseline maintenance</h3>
+        <div class="panel-body">
+            <div class="bl-state mono" id="bl-state">Reading baselines…</div>
+            <div class="bl-actions">
+                <button class="btn" id="bl-rebuild">Clear &amp; rebuild</button>
+                <button class="btn-ghost" id="bl-clear">Clear only</button>
+            </div>
+            <div class="bl-log mono" id="bl-log" hidden></div>
+            <div class="panel-note">
+                <b style="color:var(--text)">Clear &amp; rebuild</b> empties both population pools and recomputes every
+                match from the extracts already on disk, in two passes - the first fills the population, the second
+                re-scores every match against the complete one, so no match is left scored against a partial pool.
+                Demos are never re-read: neither the parse nor the Overwatch 2nd pass runs again. Expect roughly a
+                second and a half per match per pass.
+            </div>
+            <div class="panel-note">
+                <b style="color:var(--text)">Clear only</b> deletes the pools and the per-match Overwatch and utility
+                caches and stops there. Percentiles and utility Quality scores read "no opinion" until each match is
+                recomputed, which happens lazily as its tab is opened. Labels and the pro-match flag are never touched
+                by either button.
+            </div>
+        </div>
+    </div>
+
+    <div class="panel">
         <h3>Coverage</h3>
         <div class="panel-body">
             <div class="cov-row"><span>Matches analyzed</span><b>{{ dash.coverage.analyzed }} / {{ dash.coverage.total }}</b></div>
@@ -337,6 +368,7 @@
 <script src="{{ url_for('static', filename='match2d.js') }}"></script>
 <script src="{{ url_for('static', filename='utilfx.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='utilfx.js') }}"></script>
+<script src="{{ url_for('static', filename='maplayers.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='viewport.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='viewport.js') }}"></script>
 <script src="{{ url_for('static', filename='chunks.logic.js') }}"></script>
@@ -423,7 +455,7 @@ function buildCard(p) {
     // player's own value re-estimated from every *other* analyzed match
     // they appear in - a tight pooled CI over many matches is stronger
     // corroboration than a single-match flag alone. Cached inside each
-    // match's analysis (analysis/overwatch.py), just read here.
+    // match's analysis (internal/analysis/overwatch), just read here.
     const pooledRows = (p.persistent || []).filter(f => f.pooled).map(f => {
         const pl = f.pooled;
         const ciTxt = pl.ci ? `[${pl.ci[0]}–${pl.ci[1]}]` : '-';
@@ -583,5 +615,129 @@ document.getElementById('label-list')?.addEventListener('click', e => {
 });
 
 apply();
+
+/* ── Baseline maintenance ───────────────────────────────────────────────
+   Clear (and optionally rebuild) the rank-banded population pools. The
+   rebuild is minutes of work, so it is the same fire-and-poll shape as the
+   Settings page's asset and zone extraction: POST returns a job id, then
+   /overwatch/clear-baselines/status/<id> until it leaves "running".
+   A clear on its own answers synchronously and carries its own result.   */
+(function () {
+    const stateEl = document.getElementById('bl-state');
+    const logEl = document.getElementById('bl-log');
+    const btnRebuild = document.getElementById('bl-rebuild');
+    const btnClear = document.getElementById('bl-clear');
+    if (!stateEl || !btnRebuild || !btnClear) return;
+
+    const POLL_MS = 900;
+    let running = false;
+
+    function renderState(pools) {
+        if (!pools) { stateEl.textContent = 'Baselines unavailable.'; return; }
+        const clean = pools['baselines.json'] || {};
+        const cheat = pools['cheater_baselines.json'] || {};
+        if (!clean.present) {
+            stateEl.innerHTML = 'No clean baseline on disk - percentiles report ' +
+                '<b>no opinion</b> until matches are analyzed.';
+        } else {
+            stateEl.innerHTML =
+                'Clean pool: <b class="bl-num">' + FmtLogic.num(clean.samples) + '</b> samples · ' +
+                FmtLogic.num(clean.features) + ' features · ' +
+                FmtLogic.num(clean.matches) + ' matches.';
+        }
+        if (cheat.present && cheat.samples) {
+            stateEl.innerHTML += '<br>Cheater pool: <b class="bl-num">' +
+                FmtLogic.num(cheat.samples) + '</b> samples · ' + FmtLogic.num(cheat.matches) + ' matches.';
+        }
+    }
+
+    function setBusy(on) {
+        running = on;
+        btnRebuild.disabled = on;
+        btnClear.disabled = on;
+    }
+
+    function showLog(lines, isError) {
+        logEl.hidden = false;
+        logEl.classList.toggle('err', !!isError);
+        logEl.textContent = (lines || []).join('\n');
+        logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function refresh() {
+        fetch('/overwatch/baselines')
+            .then(r => r.json())
+            .then(d => renderState(d && d.baselines))
+            .catch(() => { stateEl.textContent = 'Baselines unavailable.'; });
+    }
+
+    function poll(jobId) {
+        fetch('/overwatch/clear-baselines/status/' + encodeURIComponent(jobId))
+            .then(r => r.json())
+            .then(d => {
+                if (!d) throw new Error('empty status');
+                const lines = (d.log || []).slice();
+                if (d.message) lines.push('· ' + d.message);
+                showLog(lines, d.state === 'error');
+                if (d.state === 'running' || d.state === 'pending') {
+                    setTimeout(() => poll(jobId), POLL_MS);
+                    return;
+                }
+                setBusy(false);
+                if (d.state === 'error') {
+                    showLog([String(d.error || 'Rebuild failed.')], true);
+                    return;
+                }
+                // The job carries the fresh inventory, so no second request.
+                if (d.baselines) renderState(d.baselines); else refresh();
+                // Every per-match cache was rewritten; the dashboard behind
+                // this card is a pure reader of them.
+                setTimeout(() => location.reload(), 600);
+            })
+            .catch(err => {
+                setBusy(false);
+                showLog(['Status poll failed: ' + err], true);
+            });
+    }
+
+    function run(rebuild) {
+        if (running) return;
+        const what = rebuild
+            ? 'Clear both baseline pools and rebuild them from every match on disk?\n\n' +
+              'No demo is re-read, but this recomputes every match twice and can take several minutes.'
+            : 'Clear both baseline pools and the per-match Overwatch/utility caches?\n\n' +
+              'Scores read "no opinion" until each match is reopened.';
+        if (!confirm(what)) return;
+        setBusy(true);
+        showLog(['Starting…'], false);
+        fetch('/overwatch/clear-baselines', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ rebuild: rebuild }),
+        })
+            .then(r => r.json().then(d => ({ ok: r.ok, d })))
+            .then(({ ok, d }) => {
+                if (!ok) {
+                    setBusy(false);
+                    showLog([String((d && d.error) || 'Request refused.')], true);
+                    return;
+                }
+                if (d.job_id) { poll(d.job_id); return; }
+                // Synchronous clear: the response IS the finished job.
+                setBusy(false);
+                showLog((d.log || []).concat(d.message ? ['· ' + d.message] : []), false);
+                if (d.baselines) renderState(d.baselines); else refresh();
+                setTimeout(() => location.reload(), 600);
+            })
+            .catch(err => {
+                setBusy(false);
+                showLog(['Request failed: ' + err], true);
+            });
+    }
+
+    btnRebuild.addEventListener('click', () => run(true));
+    btnClear.addEventListener('click', () => run(false));
+    refresh();
+})();
 </script>
 {% endblock %}

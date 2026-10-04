@@ -1,14 +1,14 @@
 ; installer/cs2viewer.iss - Windows installer for the desktop build.
 ;
-; Built by tools/build_desktop.py, which passes /DAppVersion, /DSourceDir
+; Built by tools/builddesktop (go run ./tools/builddesktop), which passes /DAppVersion, /DSourceDir
 ; (dist\CS2Viewer) and /DWebView2Bootstrapper. Per-user install: no admin
 ; prompt, and the app never writes to its own folder (its data lives in
-; %LOCALAPPDATA%\CS2Viewer - see paths.py), so uninstalling leaves the user's
+; %LOCALAPPDATA%\CS2Viewer - see internal/paths), so uninstalling leaves the user's
 ; matches, settings and extracted icons alone.
 ;
 ; WebView2 is what draws the window. Windows 10/11 almost always has it; when
 ; it doesn't, Microsoft's bootstrapper installs it (it downloads the runtime).
-; If that fails anyway, desktop.py falls back to the default browser.
+; If that fails anyway, the app (internal/desktop) falls back to the default browser.
 
 #ifndef AppVersion
   #define AppVersion "dev"

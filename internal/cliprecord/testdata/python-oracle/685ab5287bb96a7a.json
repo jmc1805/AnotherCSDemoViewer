@@ -1,0 +1,5 @@
+{
+  "test": "TestMP4DurationMatchesPython",
+  "request": "\nimport json, clip_record\nout = []\nfor p in json.loads(sys.stdin.buffer.read().decode('utf-8')):\n    d = clip_record.mp4_duration_seconds(p)\n    s = clip_record.clip_length_mismatch(p, 0, 960)\n    out.append([d, list(s) if s else None])\nsys.stdout.write(json.dumps(out))\n\u0000[\"\u003cSUBST0J\u003e\\\\ca.mp4\",\"\u003cSUBST0J\u003e\\\\cb.mp4\",\"\u003cSUBST0J\u003e\\\\cc.mp4\",\"\u003cSUBST0J\u003e\\\\garbage.mp4\",\"\u003cSUBST0J\u003e\\\\missing.mp4\"]",
+  "output": "[[14.02, [14.02, 15.0]], [14.0, [14.0, 15.0]], [null, null], [null, null], [null, null]]"
+}

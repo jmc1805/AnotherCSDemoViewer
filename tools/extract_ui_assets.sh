@@ -3,7 +3,7 @@
 # Source2Viewer-CLI into static/assets/.
 #
 #   csgo/pak_01_dir.vpk ── Source2Viewer-CLI ──▶ panorama/images/{…}
-#                       ── flatten ──▶ assetindex.py (tint + index) ──▶
+#                       ── flatten ──▶ cmd/assetindex (tint + index) ──▶
 #   static/assets/{skillgroups,map_icons,overheadmaps,equipment,deathnotice,premier}/ + manifest.json
 #
 # Six VPK subtrees, one manifest. Run once per game update on the machine that
@@ -14,7 +14,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$HERE")"
-# CS2VIEWER_ASSETS_DIR is paths.ASSETS_DIR, passed by app.py - the frozen
+# CS2VIEWER_ASSETS_DIR is the assets dir (internal/paths), passed by the server - the packaged
 # desktop build keeps assets under the user's data dir, not static/.
 OUT="${CS2VIEWER_ASSETS_DIR:-$ROOT/static/assets}"
 # Create a temporary directory for extraction
@@ -39,7 +39,7 @@ DEATHNOTICE_FILES=(blind_kill icon_headshot icon_suicide inairkill noscope penet
 
 # premier: the Premier rating banner. Extracted by exact path - icons/ui is a
 # large grab-bag folder. The game ships one grey banner and wash-colours it per
-# rating tier at runtime; the grey files are copied as-is and assetindex.py
+# rating tier at runtime; the grey files are copied as-is and cmd/assetindex
 # flattens that multiply into the seven tier files the manifest indexes. See
 # that module for the colours and the why.
 PREMIER_FILES=(premier_rating_bg_large premier_rating_bg_large_none)
@@ -106,19 +106,24 @@ if [ "$DO_LIST" = "1" ]; then
   exit 0
 fi
 
-# Tinting the Premier banner and writing manifest.json are assetindex.py's job.
-# The app runs it in-process and sets CS2VIEWER_SKIP_INDEX - an installed app
-# has no python for this script to call. Run by hand, it is called from here.
+# Tinting the Premier banner and writing manifest.json are internal/assets'
+# job. The app runs it in-process and sets CS2VIEWER_SKIP_INDEX - an installed
+# app has no Go toolchain for this script to call. Run by hand from a checkout,
+# it is cmd/assetindex: the built bin/assetindex if there is one, else go run.
 rebuild_manifest() {
   if [ -n "${CS2VIEWER_SKIP_INDEX:-}" ]; then
     echo "==> extraction done; the app tints + indexes"
     return
   fi
   echo "==> tinting + rebuilding manifest…"
-  local py
-  py="$(command -v python3 || command -v python || true)"
-  [ -n "$py" ] || { echo "error: python not found - finish with 'Rebuild index only' on the app's Settings page" >&2; exit 1; }
-  "$py" "$ROOT/assetindex.py" "$OUT"
+  if [ -x "$ROOT/bin/assetindex" ]; then
+    "$ROOT/bin/assetindex" "$OUT"
+  elif command -v go >/dev/null 2>&1 && [ -f "$ROOT/go.mod" ]; then
+    (cd "$ROOT" && go run ./cmd/assetindex "$OUT")
+  else
+    echo "error: no bin/assetindex and no Go toolchain - run ./build.sh, or finish with 'Rebuild index only' on the app's Settings page" >&2
+    exit 1
+  fi
 }
 
 if [ "$MANIFEST_ONLY" = "1" ]; then
@@ -224,7 +229,7 @@ for kind in "${SELECTED[@]}"; do
     }
   fi
   if [ "$kind" = "premier" ]; then
-    # The grey source art is copied as-is; assetindex.py tints it into the
+    # The grey source art is copied as-is; cmd/assetindex tints it into the
     # seven tier banners and never indexes the grey files themselves.
     found=0
     for n in "${PREMIER_FILES[@]}"; do

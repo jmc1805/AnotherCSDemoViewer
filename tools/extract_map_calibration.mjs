@@ -173,7 +173,7 @@ for (const f of fs.readdirSync(ovDir).filter(f => f.endsWith('.txt'))) {
 //   legacy   a raw name MAP_ALIASES folds onto a different map. `de_dust` is
 //            the only one, and it is a real, retired map with its own real
 //            parameters in the VPK - but the app deliberately reads a stored
-//            `de_dust` as Dust II (the old header-scan bug, see maps.py), so
+//            `de_dust` as Dust II (the old header-scan bug, see internal/maps), so
 //            de_dust.txt describes a map the app never projects. Comparing its
 //            numbers against Dust II's entry reports a mismatch that must not
 //            be "fixed".

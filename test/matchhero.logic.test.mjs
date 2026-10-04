@@ -84,24 +84,25 @@ eq(totalDamage([{ round_num: 1, victim_name: 'V', attacker_name: null, tick: 1, 
 eq(totalDamage([]), 0, 'empty input → 0');
 eq(totalDamage(undefined), 0, 'undefined input → 0');
 
-// ── parity with match_summary.py, which carries the same skill-group names ────
-// The two are duplicated because the browser cannot import Python, so a rank
-// could otherwise be named one thing server-side and another in the page. This
-// reads the module as text rather than running it, so no interpreter is needed.
+// ── parity with internal/matchsummary, which carries the same skill-group names
+// The two are duplicated because the browser cannot import Go, so a rank could
+// otherwise be named one thing server-side and another in the page. This reads
+// the Go source as text rather than running it, so no toolchain is needed.
+// (The server twin was match_summary.py until the Python app was retired.)
+const goSummary = readFileSync(new URL('../internal/matchsummary/matchsummary.go', import.meta.url), 'utf8');
 {
-    const py = readFileSync(new URL('../match_summary.py', import.meta.url), 'utf8');
-    const block = py.slice(py.indexOf('_COMP_RANK_NAMES = {'));
+    const block = goSummary.slice(goSummary.indexOf('var CompRankNames = map[int]string{'));
     const names = {};
-    for (const [, n, label] of block.slice(0, block.indexOf('}')).matchAll(/(\d+):\s*"([^"]+)"/g)) {
+    for (const [, n, label] of block.slice(0, block.indexOf('\n}')).matchAll(/(\d+):\s*"([^"]+)"/g)) {
         names[+n] = label;
     }
-    eq(Object.keys(names).length, 18, 'match_summary.py names all 18 skill groups');
+    eq(Object.keys(names).length, 18, 'matchsummary.go names all 18 skill groups');
     eq(CS_SKILL_GROUPS[0], 'Unranked', 'index 0 is the unranked placeholder, so rank n is index n');
     eq(CS_SKILL_GROUPS.length, 19, 'placeholder plus the 18 groups');
     let agree = true;
     for (let n = 1; n <= 18; n++) if (CS_SKILL_GROUPS[n] !== names[n]) {
         agree = false;
-        console.error(`  ✗ FAIL: rank ${n} is "${CS_SKILL_GROUPS[n]}" here, "${names[n]}" in match_summary.py`);
+        console.error(`  ✗ FAIL: rank ${n} is "${CS_SKILL_GROUPS[n]}" here, "${names[n]}" in matchsummary.go`);
     }
     ok(agree, 'every skill group is named identically on both sides');
 }
@@ -137,24 +138,23 @@ ok(!premierRanksPresent(null), 'null ranks is not a rating');
 ok(!premierRanksPresent([null, 'junk', 7]), 'malformed rank rows are ignored, not thrown on');
 eq(PREMIER_RANK_TYPE, 11, 'premier rank_type constant');
 
-// ── the Python twin must agree (match_summary.py) ─────────────────────────────
+// ── the Go twin must agree (internal/matchsummary) ────────────────────────────
 {
-    const py = readFileSync(new URL('../match_summary.py', import.meta.url), 'utf8');
-    const m = py.match(/PREMIER_RANK_TYPE\s*=\s*(\d+)/);
+    const m = goSummary.match(/const PremierRankType = (\d+)/);
     ok(m && Number(m[1]) === PREMIER_RANK_TYPE,
-       `PREMIER_RANK_TYPE is ${PREMIER_RANK_TYPE} here and ${m ? m[1] : '(absent)'} in match_summary.py`);
+       `PREMIER_RANK_TYPE is ${PREMIER_RANK_TYPE} here and ${m ? m[1] : '(absent)'} in matchsummary.go`);
     // The dashboard labels server-side and every other page labels client-side;
     // one saying PREM while the other says MM is the bug this replaced.
-    ok(/def premier_ranks_present\(/.test(py) && /def mode_label\(/.test(py),
-       'match_summary.py still exposes the twin helpers this mirrors');
-    ok(/'PREM'/.test(py), 'match_summary.py emits the same PREM literal');
+    ok(/func PremierRanksPresent\(/.test(goSummary) && /func ModeLabel\(/.test(goSummary),
+       'matchsummary.go still exposes the twin helpers this mirrors');
+    ok(/"PREM"/.test(goSummary), 'matchsummary.go emits the same PREM literal');
 
     // The two lists of demo-decided modes must hold the same names, or one page
     // says FACEIT while another says PREM about the same match.
-    const pyModes = py.match(/DEMO_DECIDED_MODES\s*=\s*\(([^)]*)\)/);
-    const pyNames = pyModes ? [...pyModes[1].matchAll(/'([^']+)'/g)].map(m => m[1]) : null;
-    ok(pyNames && pyNames.join(',') === DEMO_DECIDED_MODES.join(','),
-       `DEMO_DECIDED_MODES is [${DEMO_DECIDED_MODES}] here and [${pyNames}] in match_summary.py`);
+    const goModes = goSummary.match(/var DemoDecidedModes = map\[string\]bool\{([^}]*)\}/);
+    const goNames = goModes ? [...goModes[1].matchAll(/"([^"]+)":\s*true/g)].map(m => m[1]).sort() : null;
+    ok(goNames && goNames.join(',') === [...DEMO_DECIDED_MODES].sort().join(','),
+       `DEMO_DECIDED_MODES is [${DEMO_DECIDED_MODES}] here and [${goNames}] in matchsummary.go`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

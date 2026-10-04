@@ -429,7 +429,11 @@ const FIELDS = {
 {
     eq(Q.describeNode({ f: 'with_player', op: 'has', v: 'alpha' }, FIELDS), 'with alpha',
        'the operator carries the preposition, so the label is dropped');
-    eq(Q.describeNode({ f: 'vs_player', op: 'nhas', v: 'bravo' }, FIELDS), 'not with bravo',
+    eq(Q.describeNode({ f: 'with_player', op: 'nhas', v: 'bravo' }, FIELDS), 'not with bravo',
+       'and its negative');
+    eq(Q.describeNode({ f: 'vs_player', op: 'has', v: 'bravo' }, FIELDS), 'against bravo',
+       'an opponent reads "against", not "with"');
+    eq(Q.describeNode({ f: 'vs_player', op: 'nhas', v: 'bravo' }, FIELDS), 'not against bravo',
        'and its negative');
 }
 

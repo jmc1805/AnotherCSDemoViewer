@@ -57,6 +57,33 @@ const railScopeEl   = document.getElementById('rail-scope');
 const scopeMapEl    = document.getElementById('sb-map');
 const railCtxEl     = document.getElementById('rail-ctx');
 const railAnalyserEl = document.getElementById('rail-analyser');
+const mapEmptyEl    = document.getElementById('map-empty');
+const tabRoundsNEl  = document.getElementById('tab-rounds-n');
+// Flow strip state - up here rather than beside renderFlow(), because
+// syncSelectionUI() calls it and a `let` further down would still be in its
+// temporal dead zone for any call made while the script is still loading.
+let lastResults = null;      // {total, rows, heatOn} of the analyser's last query
+let lastMapState = null;     // to pulse step 4 once, on the transition to "next"
+// keyOf(sel) -> [{tick, label}]: the search moments that put a round on the
+// map, drawn as markers on the playback timeline. Only rounds added from the
+// results have any; a round picked by hand has nothing to point at.
+const roundMoments = new Map();
+const timelineMarksEl = document.getElementById('timeline-marks');
+const timelineLegendEl = document.getElementById('timeline-legend');
+// What a timeline marker's colour means: its moment kind, its round (the
+// overlay colour the map draws it in) or its match. A per-user display
+// preference, so it persists; failing storage just means the default.
+const MARK_COLOUR_KEY = 'cs2viewer.markColour';
+const MARK_COLOUR_MODES = ['kind', 'round', 'match'];
+let markColourBy = (() => {
+    try {
+        const v = localStorage.getItem(MARK_COLOUR_KEY);
+        return MARK_COLOUR_MODES.includes(v) ? v : 'kind';
+    } catch (err) { return 'kind'; }
+})();
+// Legend entries switched off, as keys in the CURRENT mode's dimension.
+// Cleared when the mode changes - a hidden round means nothing in Type mode.
+const hiddenMarkGroups = new Set();
 
 // ─── Map Library (shared with viewer.js/match.html - static/match2d.logic.js) ─
 const MAP_LIBRARY = Match2DLogic.MAP_LIBRARY;
@@ -71,20 +98,12 @@ const SPRAY_DURATION_TICKS = Match2DLogic.SPRAY_DURATION_TICKS;
 const PLAYBACK_SOFT_CAP    = 10;               // rounds; above this suggest Density
 const PLAYER_TRAIL_TICKS   = Match2DLogic.PLAYER_TRAIL_TICKS;   // ~1.5s - same fixed window as viewer.js
 
-// Footstep audibility (same model as viewer.js): CS2's silent-movement cutoff
-// is ~135 world units/sec. Above it, a static circle scales with speed toward
-// a full ~250-velocity sprint (RUN_SPEED_REF). Radii are true to the real
-// audible range (confirmed in-game on de_dust2: a player running short/catwalk
-// corner is audible from top-mid barrels, ~1400+ units away) - the ring is
-// thin and mostly transparent, so a large true-to-scale circle still reads
-// fine. Speed is smoothed over a long backward window (see smoothedSpeed) and
-// FADE_MARGIN turns the on/off threshold into a fade - raw per-tick velocity
-// is noisy enough that both were needed to stop the circle feeling twitchy.
-const AUDIBLE_SPEED       = Match2DLogic.AUDIBLE_SPEED;
-const RUN_SPEED_REF       = Match2DLogic.RUN_SPEED_REF;
-const FOOTSTEP_RADIUS_MIN = Match2DLogic.FOOTSTEP_RADIUS_MIN;
-const FOOTSTEP_RADIUS_MAX = Match2DLogic.FOOTSTEP_RADIUS_MAX;
-const FOOTSTEP_FADE_MARGIN = Match2DLogic.FOOTSTEP_FADE_MARGIN;
+// Audibility: the replayer's model (static/sound.logic.js) - radii
+// transcribed from CS2's own soundevent files, covering movement, gunfire,
+// detonations, molotov ignition and the bomb. This page used to carry its own
+// footsteps-only copy at 800-900u under a tooltip naming sounds it never drew.
+// Speed is smoothed over a trailing window (see smoothedSpeed) because raw
+// per-tick velocity is noisy enough to make the ring twitch.
 const FOOTSTEP_SMOOTH_SAMPLES = 32;   // trailing samples to average (~1s at this track's sample spacing)
 
 // Distinct hues, used for rounds (selection order) and matches (match index).
@@ -160,10 +179,10 @@ let roster = [];                  // merged across loaded matches [{name, side, 
 // which is what lets them be additive: any combination can be checked at once
 // and each simply contributes its own rounds.
 const ROUND_FILTER_DEFS = [
-    { key: 'ct1', label: 'T1 CT-wins', team: 1, side: 'ct' },
-    { key: 't1',  label: 'T1 T-wins',  team: 1, side: 't'  },
-    { key: 'ct2', label: 'T2 CT-wins', team: 2, side: 'ct' },
-    { key: 't2',  label: 'T2 T-wins',  team: 2, side: 't'  },
+    { key: 'ct1', label: 'won as CT', team: 1, side: 'ct' },
+    { key: 't1',  label: 'won as T',  team: 1, side: 't'  },
+    { key: 'ct2', label: 'won as CT', team: 2, side: 'ct' },
+    { key: 't2',  label: 'won as T',  team: 2, side: 't'  },
 ];
 function roundMatchesDef(r, def) {
     return (r.winner || '').toLowerCase() === def.side && teamIdForSide(r.round_num, def.side) === def.team;
@@ -172,14 +191,20 @@ function roundMatchesDef(r, def) {
 // Selections
 let selectedRounds  = [];         // ordered [{m: matchIdx, rn: round_num}]
 let selectedPlayers = new Set();  // player names
-let focusedPlayers  = new Set();  // names drawn highlighted; everyone else dimmed
-const LABEL_TRACK_CAP = 12;       // above this many tracks, labels only on focused players (Auto mode)
-let trackCount = 0;               // total player tracks in the current selection
+// Names spotlighted by hand (◎), in every round - dims everyone else. The
+// ONLY emphasis on the map: overlaying search results highlights nobody (see
+// addQueryRounds). A search used to spotlight its subjects automatically,
+// which dimmed the other half of the duel it had found, showed nowhere in the
+// Map players tab and could not be undone from ◎.
+let focusedPlayers  = new Set();
 let includeFreeze   = false;
 let showFootsteps   = false;   // pulse a ring on players moving loud enough to be heard
 let colorMode       = 'round';    // 'round' | 'match' | 'team'
 let showTrails      = false;      // same on/off model as the 2D viewer (display.trails)
-let showUtil        = { smoke: true, fire: true, flash: true, he: true, nade: true, drops: true, bomb: true };
+// Nade paths start OFF: they are the one layer the slim match document leaves
+// out, so having them on by default fetched every overlaid match's full ~28 MB
+// document and made /data/slim/ pointless (see ensureGrenades).
+let showUtil        = { smoke: true, fire: true, flash: true, he: true, nade: false, drops: true, bomb: true };
 
 // HUD size for the in-canvas kill feed. SHARES viewer.js's storage key on
 // purpose: both pages draw the same feed, from the same module, onto a canvas
@@ -231,7 +256,18 @@ let queryHeat       = null;
 // disagreeing about which matches are in scope.
 let scopeState      = null;
 const SCOPE_CTX     = (window.MULTI_SCOPE || {});
-let nameMode        = 'all';      // 'auto' | 'all' | 'off' - player name label visibility
+// 'auto' | 'all' | 'off'. Auto: every name while one round is on the map;
+// once there are more, the ◎-spotlighted players plus, in each round a search
+// put there, the players a matched moment names while that moment plays
+// (roundNames) - ten rounds under 'all' is a hundred labels.
+let nameMode        = 'auto';
+// keyOf(sel) -> [{names, from, to}]: per search moment that brought a round
+// in, the players it names (the killer and the killed, …:
+// AnalyserFlowLogic.momentNames) and its clip window in absolute ticks
+// (nameWindow). Read with namedAt at the playhead. Only NAMES follow from
+// it, only under Auto: no ring, no dimming (see DESIGN.md, "A search
+// highlights nobody"). Pruned with roundMoments when a round leaves.
+const roundNames    = new Map();
 let utilityOwners   = new Set();  // player names; empty = everyone's utility (additive spotlight)
 
 // Derived per rebuild - keyed by "m:rn"
@@ -256,7 +292,18 @@ const keyOf      = sel => `${sel.m}:${sel.rn}`;
 const matchColor = mi  => ROUND_PALETTE[mi % ROUND_PALETTE.length];
 const roundColor = i   => ROUND_PALETTE[i % ROUND_PALETTE.length];
 // Colour for a selection's util/trails: match hue in match mode, else selection order.
-const selColor   = (sel, k) => colorMode === 'match' ? matchColor(sel.m) : roundColor(k);
+// Under By Team a round has no colour of its own - its players and utility
+// take their side's - so round chips, buttons and rims go neutral rather than
+// keep a round hue the map no longer uses.
+const TEAM_NEUTRAL = '#8695ac';
+const CT_COL = '#4a9eff', T_COL = '#ffaa22';
+const selColor   = (sel, k) => colorMode === 'match' ? matchColor(sel.m)
+                             : colorMode === 'team' ? TEAM_NEUTRAL : roundColor(k);
+
+/** Is `name` spotlighted (◎)? A spotlight holds in every round. */
+function isFocused(name) { return focusedPlayers.has(name); }
+/** Does anything dim the other players? */
+function hasFocus() { return focusedPlayers.size > 0; }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 function worldToCanvas(wx, wy) { return Match2DLogic.worldToCanvas(mapConfig, wx, wy); }
@@ -429,6 +476,31 @@ function matchTeamIdOf(M, name) {   // 1 = first-half CT, 2 = first-half T, 0 = 
     const fh = ensureMatchSideMap(M).get(name);
     return fh === 'ct' ? 1 : fh === 't' ? 2 : 0;
 }
+/** The side ('ct'|'t') `name` played in round `rn` of match M, or null. */
+function sideInRound(M, name, rn) {
+    const fh = M ? ensureMatchSideMap(M).get(name) : null;
+    if (!fh) return null;
+    return isSwappedAtRound(rn) ? (fh === 'ct' ? 't' : 'ct') : fh;
+}
+/** A thrower's colour: their side's under By Team (utility is a player's, so
+ *  it follows the players' colouring), the selection's otherwise. */
+function ownerColor(sel, name, col) {
+    if (colorMode !== 'team') return col;
+    const side = sideInRound(MATCHES[sel.m], name, sel.rn);
+    return side === 'ct' ? CT_COL : side === 't' ? T_COL : TEAM_NEUTRAL;
+}
+/** Player names of a match, split by fixed team identity - for the round
+ *  filters, which otherwise say "T1" about a team nobody has named. */
+function matchTeamNames(M) {
+    const out = { 1: [], 2: [] };
+    for (const [name] of ensureMatchSideMap(M)) {
+        const id = matchTeamIdOf(M, name);
+        if (id) out[id].push(name);
+    }
+    out[1].sort((a, b) => a.localeCompare(b));
+    out[2].sort((a, b) => a.localeCompare(b));
+    return out;
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Grenade trajectories (deferred - see loadMatch)
@@ -594,8 +666,6 @@ function buildTracks() {
         tracks[keyOf(sel)] = { t0, tEnd, len, players };
         if (len > maxLen) maxLen = len;
     }
-    trackCount = 0;
-    for (const k in tracks) trackCount += tracks[k].players.size;
 }
 
 function buildUtil() {
@@ -609,27 +679,37 @@ function buildUtil() {
 
         // endRel is clamped to the real burn/screen duration - the demo's own
         // expire events fire well after the actual visual effect ends.
+        // start/end are startRel/endRel under the names UtilFX reads.
         const smokes = (M.master.smokes || []).filter(s => inWin(s.start_tick))
-            .map(s => ({ X: s.X, Y: s.Y, startRel: s.start_tick - t0,
-                         endRel: UtilFXLogic.clampEnd(s.start_tick, s.end_tick, UtilFXLogic.SMOKE_LIFETIME_TICKS) - t0,
-                         thrower: s.thrower_name }));
+            .map(s => {
+                const startRel = s.start_tick - t0;
+                const endRel = UtilFXLogic.clampEnd(s.start_tick, s.end_tick, UtilFXLogic.SMOKE_LIFETIME_TICKS) - t0;
+                return { X: s.X, Y: s.Y, Z: s.Z, voxels: s.voxels, startRel, endRel,
+                         start: startRel, end: endRel, thrower: s.thrower_name };
+            });
         // Molotov vs CT incendiary (parser `weapon` field on new parses,
         // trajectory correlation otherwise) → fire size + rim colour; the
         // additive `cells` ignition timeline is remapped to round-relative.
         const infSrc = (M.master.infernos || []).filter(s => inWin(s.start_tick));
         const infWeapons = UtilFXLogic.classifyInfernos(infSrc, M.grenades);
-        const infernos = infSrc.map((s, i) => ({
-            X: s.X, Y: s.Y, startRel: s.start_tick - t0,
-            endRel: UtilFXLogic.clampEnd(s.start_tick, s.end_tick, UtilFXLogic.FIRE_LIFETIME_TICKS) - t0,
-            thrower: s.thrower_name,
-            weapon: infWeapons[i],
-            cells: (s.cells && s.cells.length)
-                ? s.cells.map(c => ({ rel: c.tick - t0, X: c.X, Y: c.Y })) : null,
-        }));
+        const infernos = infSrc.map((s, i) => {
+            const startRel = s.start_tick - t0;
+            const endRel = UtilFXLogic.clampEnd(s.start_tick, s.end_tick, UtilFXLogic.FIRE_LIFETIME_TICKS) - t0;
+            return {
+                X: s.X, Y: s.Y, startRel, endRel, start: startRel, end: endRel,
+                thrower: s.thrower_name,
+                weapon: infWeapons[i],
+                cells: (s.cells && s.cells.length)
+                    ? s.cells.map(c => ({ tick: c.tick - t0, end: c.end != null ? c.end - t0 : null, X: c.X, Y: c.Y }))
+                    : null,
+            };
+        });
+        const fizzles = (M.master.fizzles || []).filter(f => inWin(f.tick))
+            .map(f => ({ tick: f.tick - t0, X: f.X, Y: f.Y, thrower: f.thrower_name }));
         const flashes = (M.master.flashes || []).filter(f => inWin(f.tick))
-            .map(f => ({ X: f.X, Y: f.Y, rel: f.tick - t0, thrower: f.thrower_name }));
+            .map(f => ({ X: f.X, Y: f.Y, rel: f.tick - t0, tick: f.tick - t0, thrower: f.thrower_name }));
         const he = (M.master.he || []).filter(h => inWin(h.tick))
-            .map(h => ({ X: h.X, Y: h.Y, rel: h.tick - t0, thrower: h.thrower_name }));
+            .map(h => ({ X: h.X, Y: h.Y, rel: h.tick - t0, tick: h.tick - t0, thrower: h.thrower_name }));
 
         const grenades = new Map();
         for (const g of M.grenades) {
@@ -641,8 +721,10 @@ function buildUtil() {
         for (const t of grenades.values()) t.sort((a, b) => a.rel - b.rel);
 
         // Shots (for the firing spray flick), round-relative & sorted ascending.
+        // Also carries the aim, for the tunnels a bullet cuts through a smoke.
         const shots = M.shots.filter(sh => inWin(sh.tick))
-            .map(sh => ({ rel: sh.tick - t0, name: sh.player_name }))
+            .map(sh => ({ rel: sh.tick - t0, tick: sh.tick - t0, name: sh.player_name, weapon: sh.weapon,
+                          eye_x: sh.eye_x, eye_y: sh.eye_y, eye_z: sh.eye_z, yaw: sh.yaw, pitch: sh.pitch }))
             .sort((a, b) => a.rel - b.rel);
 
         // Dropped weapons/utility: kept as raw drop/pickup events (round-relative
@@ -661,7 +743,7 @@ function buildUtil() {
                          X: b.X, Y: b.Y, has_kit: b.has_kit, bombsite: b.bombsite }))
             .sort((a, b) => a.tick - b.tick);
 
-        roundUtil[keyOf(sel)] = { smokes, infernos, flashes, he, grenades, shots, items, bomb };
+        roundUtil[keyOf(sel)] = { smokes, infernos, fizzles, flashes, he, grenades, shots, items, bomb };
     }
 }
 
@@ -669,14 +751,24 @@ function buildUtil() {
 // the in-canvas kill feed (§3). Same round window as buildUtil().
 function buildFeedKills() {
     const all = [];
-    for (const sel of selectedRounds) {
+    // With several rounds sharing one timeline, each row says which round it
+    // is from, in that round's overlay colour ("R7", or "M2R7" across matches).
+    const multiRound = selectedRounds.length > 1;
+    const multiMatch = new Set(selectedRounds.map(s => s.m)).size > 1;
+    selectedRounds.forEach((sel, si) => {
         const M = MATCHES[sel.m];
         const r = M.roundByNum.get(sel.rn);
-        if (!r || !M.master) continue;
+        if (!r || !M.master) return;
         const t0 = roundStartTick(r), tEnd = roundEndTick(M, r), lo = r.start;
+        const entries = roundNames.get(keyOf(sel));
+        const tag = !multiRound ? null : (multiMatch ? `M${sel.m + 1}R${sel.rn}` : `R${sel.rn}`);
+        const tagColor = colorMode === 'team' ? TEAM_NEUTRAL : selColor(sel, si);
         for (const k of (M.master.kills || [])) {
             if (k.tick < lo || k.tick > tEnd) continue;
+            // Focus is judged on the ABSOLUTE tick, which is what the search
+            // entries' windows are in; the feed itself runs round-relative.
             all.push({ tick: k.tick - t0,
+                       focus: AnalyserFlowLogic.feedFocus(k, entries), tag, tagColor,
                        attacker_name: k.attacker_name, victim_name: k.victim_name,
                        attacker_side: k.attacker_side, victim_side: k.victim_side,
                        weapon: k.weapon, headshot: k.headshot,
@@ -685,7 +777,7 @@ function buildFeedKills() {
                        attacker_blind: k.attacker_blind, noscope: k.noscope,
                        attacker_air: k.attacker_air, suicide: k.suicide });
         }
-    }
+    });
     all.sort((a, b) => a.tick - b.tick);
     feedKills = all;
 }
@@ -703,11 +795,14 @@ function buildFeedKills() {
  */
 function playersOnScreen() {
     const out = [];
+    // Density view has no playhead; the window's later edge stands in for it,
+    // so Auto still follows the play instead of a playhead nobody can see.
+    const at = viewMode === 'density' ? Math.max(winA, winB) : relTick;
     for (const sel of selectedRounds) {
         const tr = tracks[keyOf(sel)];
         if (!tr) continue;
         for (const [, samples] of tr.players) {
-            const idx = lowerIdx(samples, relTick, x => x.rel);
+            const idx = lowerIdx(samples, at, x => x.rel);
             if (idx < 0) continue;
             const s = samples[idx];
             out.push({ Z: s.Z, health: s.hp });
@@ -777,25 +872,30 @@ function render() {
         // A heatmap IS a result - telling someone to pick a round while their
         // query is painted across the map would be nonsense.
         if (!heat) drawNoRoundsMessage();
+        setMapEmpty(!heat);
         return;
     }
+    setMapEmpty(false);
 
     if (viewMode === 'density') {
         const lo = Math.min(winA, winB), hi = Math.max(winA, winB);
         timeLabel.textContent = `${formatClock(lo / TICKRATE)}–${formatClock(hi / TICKRATE)}`;
         renderDensity(lo, hi);
         Viewport.clear(ctx);
+        syncPlayed();
         return;
     }
 
     timeLabel.textContent = formatClock(relTick / TICKRATE);
     timeline.value = relTick;
+    syncPlayed();
 
     selectedRounds.forEach((sel, k) => {
         if (showUtil.smoke || showUtil.fire || showUtil.flash || showUtil.he
             || showUtil.nade || showUtil.drops || showUtil.bomb)
             drawRoundUtil(sel, selColor(sel, k));
     });
+    if (showFootsteps) selectedRounds.forEach(sel => drawRoundSounds(sel));
     selectedRounds.forEach((sel, k) => drawRoundPlayers(sel, k));
 
     // Screen-space HUD: in-canvas kill feed (shared killfeed.js), top-right, fading.
@@ -853,14 +953,26 @@ function drawNoRoundsMessage() {
     ctx.save();
     ctx.fillStyle = 'rgba(10,12,15,0.55)';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#c8d0dc';
-    ctx.font = 'bold 28px ' + FmtLogic.FONT_UI;
-    ctx.fillText('No rounds selected', canvas.width / 2, canvas.height / 2 - 16);
-    ctx.fillStyle = '#556070';
-    ctx.font = '19px ' + FmtLogic.FONT_UI;
-    ctx.fillText('Pick rounds in panel 1 on the right - overlay as many as you like, across matches', canvas.width / 2, canvas.height / 2 + 18);
+    // The explanation and the ways out live in the HTML #map-empty card, which
+    // can hold buttons. The canvas text is only for a page without it.
+    if (!mapEmptyEl) {
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#c8d0dc';
+        ctx.font = 'bold 28px ' + FmtLogic.FONT_UI;
+        ctx.fillText('No rounds selected', canvas.width / 2, canvas.height / 2 - 16);
+        ctx.fillStyle = '#556070';
+        ctx.font = '19px ' + FmtLogic.FONT_UI;
+        ctx.fillText('Overlay rounds from the results, or pick them in the Map rounds tab', canvas.width / 2, canvas.height / 2 + 18);
+    }
     ctx.restore();
+}
+
+/** Show or hide the empty-map card. Called from render(), so it writes only
+ *  on a change. */
+function setMapEmpty(show) {
+    if (!mapEmptyEl) return;
+    const want = show ? '' : 'none';
+    if (mapEmptyEl.style.display !== want) mapEmptyEl.style.display = want;
 }
 
 /**
@@ -915,73 +1027,63 @@ function drawRoundBomb(u, col) {
     }
 }
 
+// The radar's floor, for smokes on parses without voxel data (see
+// viewer.js's utilWalkable). Null on layered maps: a lower-floor smoke would
+// flood over the wrong floor's outline, so there the fallback is a disc.
+function utilWalkable() {
+    if (!mapImageReady || MapLayersLogic.isLayered(mapName)) return null;
+    return UtilFX.walkableFn(UtilFX.walkMask(mapImg), worldToCanvas);
+}
+
 function drawRoundUtil(sel, col) {
     const u = roundUtil[keyOf(sel)];
     if (!u) return;
 
     if (showUtil.bomb && u.bomb && u.bomb.length) drawRoundBomb(u, col);
 
+    // Smokes, fire and how they meet - the replayer's drawing (utilfx.js),
+    // on this round's relative ticks. A smoke's rim takes the selection's
+    // colour: overlay mode shows several rounds at once.
+    const walkable = utilWalkable();
+    const env = {
+        tick: relTick, toCanvas: worldToCanvas, scale: mapConfig.scale,
+        he: u.he, shots: u.shots, walkable,
+        coveredAt: UtilFX.coverageFn(u.smokes, walkable),
+    };
     if (showUtil.smoke) for (const s of u.smokes) {
         if (utilityOwners.size && !utilityOwners.has(s.thrower)) continue;
-        if (relTick < s.startRel || relTick > s.endRel) continue;
-        const p = worldToCanvas(s.X, s.Y); if (!isOnCanvas(p)) continue;
-        const rPx = UtilFXLogic.SMOKE_RADIUS / mapConfig.scale;
-        const bloom = UtilFXLogic.smokeBloom(relTick - s.startRel);
-        const fade = (s.endRel - relTick) < 128 ? (s.endRel - relTick) / 128 : 1;
-        // HE detonations from the same selected round carve holes (rel ticks)
-        const holes = UtilFXLogic.smokeHoles(s, u.he, relTick, {
-            tickOf: h => h.rel, startOf: sm => sm.startRel, endOf: sm => sm.endRel,
-        }).map(h => {
-            const hp = worldToCanvas(h.x, h.y);
-            return { x: hp.x, y: hp.y, r: h.r / mapConfig.scale, strength: h.strength };
-        });
-        UtilFX.drawSmokeCloud(ctx, {
-            x: p.x, y: p.y, rPx, tick: relTick,
-            seed: (s.startRel * 31 + Math.round(s.X)) | 0,
-            bloom, fade: fade * 0.85, holes,
-        });
-        // per-selection identity ring (overlay mode shows several rounds at once)
-        ctx.strokeStyle = col; ctx.globalAlpha = bloom * fade * 0.55;
-        ctx.beginPath(); ctx.arc(p.x, p.y, rPx * bloom + 2, 0, Math.PI * 2);
-        ctx.lineWidth = 1; ctx.stroke(); ctx.globalAlpha = 1;
+        if (relTick < s.start || relTick > s.end) continue;
+        if (!isOnCanvas(worldToCanvas(s.X, s.Y))) continue;
+        UtilFX.drawSmoke(ctx, s, { ...env, alpha: 0.85, outline: ownerColor(sel, s.thrower, col) });
     }
-    if (showUtil.fire) for (const s of u.infernos) {
-        if (utilityOwners.size && !utilityOwners.has(s.thrower)) continue;
-        if (relTick < s.startRel || relTick > s.endRel) continue;
-        const p = worldToCanvas(s.X, s.Y); if (!isOnCanvas(p)) continue;
-        const maxR = UtilFXLogic.infernoMaxRadius(s.weapon);
-        const rPx = UtilFXLogic.fireSpreadRadius(relTick - s.startRel, maxR) / mapConfig.scale;
-        const fade = (s.endRel - relTick) < 96 ? (s.endRel - relTick) / 96 : 1;
-        let cells = null;
-        if (s.cells) {
-            cells = [];
-            for (const c of s.cells) {
-                if (c.rel > relTick) break;
-                const cp = worldToCanvas(c.X, c.Y);
-                cells.push({ x: cp.x, y: cp.y });
-            }
+    if (showUtil.fire) {
+        for (const s of u.infernos) {
+            if (utilityOwners.size && !utilityOwners.has(s.thrower)) continue;
+            if (relTick < s.start || relTick > s.end) continue;
+            if (!isOnCanvas(worldToCanvas(s.X, s.Y))) continue;
+            UtilFX.drawInferno(ctx, s, { ...env, alpha: 0.85 });
         }
-        UtilFX.drawFire(ctx, {
-            x: p.x, y: p.y, rPx, tick: relTick,
-            seed: (s.startRel * 17 + Math.round(s.X)) | 0,
-            weapon: s.weapon, alpha: fade * 0.85, cells,
-        });
+        for (const f of u.fizzles || []) {
+            if (utilityOwners.size && !utilityOwners.has(f.thrower)) continue;
+            UtilFX.drawFizzle(ctx, f, env);
+        }
     }
     if (showUtil.nade) for (const trail of u.grenades.values()) {
         if (utilityOwners.size && trail[0] && !utilityOwners.has(trail[0].thrower)) continue;
         const pts = trail.filter(pt => pt.rel <= relTick && pt.rel >= relTick - GRENADE_LOOKBACK);
         if (pts.length < 2) continue;
+        const tcol = ownerColor(sel, trail[0] && trail[0].thrower, col);
         ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
         for (let i = 1; i < pts.length; i++) {
             const a0 = worldToCanvas(pts[i - 1].X, pts[i - 1].Y);
             const a1 = worldToCanvas(pts[i].X, pts[i].Y);
             const al = Math.max(0, 1 - (relTick - pts[i].rel) / GRENADE_LOOKBACK);
             ctx.beginPath(); ctx.moveTo(a0.x, a0.y); ctx.lineTo(a1.x, a1.y);
-            ctx.strokeStyle = col; ctx.globalAlpha = al * 0.9; ctx.lineWidth = 2; ctx.stroke();
+            ctx.strokeStyle = tcol; ctx.globalAlpha = al * 0.9; ctx.lineWidth = 2; ctx.stroke();
         }
         const head = worldToCanvas(pts[pts.length - 1].X, pts[pts.length - 1].Y);
         ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(head.x, head.y, 3.5, 0, Math.PI * 2);
-        ctx.fillStyle = col; ctx.fill(); ctx.restore();
+        ctx.fillStyle = tcol; ctx.fill(); ctx.restore();
     }
     if (showUtil.flash) for (const f of u.flashes) {
         if (utilityOwners.size && !utilityOwners.has(f.thrower)) continue;
@@ -1020,6 +1122,39 @@ function tintWhite(hex, t) {
 
 function drawSpray(pos, color, yaw, dim = 1) { Match2D.drawSpray(ctx, pos, color, yaw, dim); }
 
+/** One audibility ring in world space, coloured by what made the noise. Always
+ *  the full equator: this page has no POV, so there is no listener height to
+ *  slice the sphere at (the replayer's sliceRadius needs one). */
+function drawSoundRing(x, y, radiusUnits, kind, alpha) {
+    if (!mapConfig || !(alpha > 0) || !(radiusUnits > 0)) return;
+    const rgb = SoundLogic.COLORS[kind] || SoundLogic.COLORS.footstep;
+    ctx.beginPath();
+    ctx.arc(x, y, radiusUnits / mapConfig.scale, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(${rgb},${(0.06 * alpha).toFixed(3)})`;
+    ctx.fill();
+    ctx.strokeStyle = `rgba(${rgb},${(0.5 * alpha).toFixed(3)})`;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+}
+
+/** Gunfire, detonations, molotov ignition and the bomb for one overlaid
+ *  round. World events with their own positions, so drawn once per round
+ *  rather than per player (movement is per player, in drawRoundPlayers). */
+function drawRoundSounds(sel) {
+    const u = roundUtil[keyOf(sel)];
+    if (!u) return;
+    const sources = SoundLogic.events({
+        tick: relTick,
+        shots: u.shots, he: u.he, flashes: u.flashes, bomb: u.bomb,
+        // Rebased infernos carry their start as `start`; events() reads a tick.
+        infernos: u.infernos.map(f => ({ X: f.X, Y: f.Y, tick: f.start })),
+    });
+    for (const src of sources) {
+        const p = worldToCanvas(src.x, src.y);
+        drawSoundRing(p.x, p.y, src.radius, src.kind, src.alpha);
+    }
+}
+
 // Average a player's speed over a short trailing window of samples ending at
 // idx, to smooth out per-tick velocity noise (same rationale as viewer.js).
 function smoothedSpeed(samples, idx) {
@@ -1051,7 +1186,8 @@ function drawRoundPlayers(sel, k) {
         firing.add(shots[i].name);
     }
 
-    const anyFocus = focusedPlayers.size > 0;
+    const anyFocus = hasFocus();
+    const named = AnalyserFlowLogic.namedAt(roundNames.get(keyOf(sel)), tr.t0 + relTick);
 
     for (const [name, samples] of tr.players) {
         const idx = lowerIdx(samples, relTick, s => s.rel);
@@ -1060,14 +1196,14 @@ function drawRoundPlayers(sel, k) {
         const pos = worldToCanvas(s.X, s.Y);
         if (!isOnCanvas(pos)) continue;
 
-        const focused = focusedPlayers.has(name);
+        const focused = isFocused(name);
         // Two independent reasons to fade a player, multiplied together: not
         // being the spotlighted one, and standing on the floor of a
         // multi-level map that isn't the one on show. Every draw below already
         // multiplies by `dim`, so the floor rides along for free.
         const dim     = (anyFocus && !focused ? 0.25 : 1) * layerAlpha(s.Z);
         const dead = s.hp <= 0;
-        const teamCol = s.side === 'ct' ? '#4a9eff' : '#ffaa22';
+        const teamCol = s.side === 'ct' ? CT_COL : T_COL;
         const drawCol = colorMode === 'team' ? teamCol : col;
 
         // Trail (short window of path travelled up to now) - same on/off model
@@ -1101,23 +1237,12 @@ function drawRoundPlayers(sel, k) {
         if (s.flash > 0) intensity = Math.pow(Math.min(s.flash / 2.5, 1.0), 0.8);
         const activeCol = intensity > 0 ? tintWhite(drawCol, intensity) : drawCol;
 
-        // Footstep audibility: static circle sized to the real hearing range,
-        // fading in/out over FOOTSTEP_FADE_MARGIN (drawn beneath the body, as
-        // in viewer.js)
-        const footstepSpeed = showFootsteps ? smoothedSpeed(samples, idx) : null;
-        if (footstepSpeed != null && footstepSpeed >= AUDIBLE_SPEED - FOOTSTEP_FADE_MARGIN) {
-            const fadeIn = Math.max(0, Math.min(1, (footstepSpeed - (AUDIBLE_SPEED - FOOTSTEP_FADE_MARGIN)) / FOOTSTEP_FADE_MARGIN));
-            const t = Math.max(0, Math.min(1, (footstepSpeed - AUDIBLE_SPEED) / (RUN_SPEED_REF - AUDIBLE_SPEED)));
-            const radiusUnits = FOOTSTEP_RADIUS_MIN + t * (FOOTSTEP_RADIUS_MAX - FOOTSTEP_RADIUS_MIN);
-            const rPx = radiusUnits / mapConfig.scale;
-            ctx.beginPath();
-            ctx.arc(pos.x, pos.y, rPx, 0, Math.PI * 2);
-            ctx.fillStyle = `rgba(255,235,150,${(0.08 * fadeIn * dim).toFixed(3)})`;
-            ctx.fill();
-            ctx.strokeStyle = `rgba(255,235,150,${(0.5 * fadeIn * dim).toFixed(3)})`;
-            ctx.lineWidth = 1.5;
-            ctx.stroke();
-        }
+        // Movement audibility (static/sound.logic.js): a ring at the real
+        // footstep range once the smoothed speed nears the silent-walk cutoff,
+        // drawn beneath the body as in viewer.js. The other sounds are world
+        // events, drawn per round by drawRoundSounds().
+        const mv = showFootsteps ? SoundLogic.movement(smoothedSpeed(samples, idx)) : null;
+        if (mv) drawSoundRing(pos.x, pos.y, mv.radius, mv.kind, mv.alpha * dim);
 
         // Firing spray flick (drawn beneath the body, as in viewer.js)
         if (firing.has(name)) drawSpray(pos, activeCol, s.yaw, dim);
@@ -1163,10 +1288,13 @@ function drawRoundPlayers(sel, k) {
             ctx.stroke();
             ctx.restore();
         }
-        // Name label - Auto: with many tracks on screen, only focused players
-        // keep their label (dots/trails remain for everyone) to cut clutter.
-        // All: always show. Off: never show.
-        const showName = nameMode === 'all' || (nameMode === 'auto' && (trackCount <= LABEL_TRACK_CAP || focused));
+        // Name label - Auto: every name while one round is on the map; once
+        // there are more, spotlighted players and the ones this round's
+        // search moments name keep theirs (dots and trails remain for
+        // everyone). All: always. Off: never.
+        const showName = nameMode === 'all'
+            || (nameMode === 'auto' && (selectedRounds.length <= 1 || focused
+                                        || named.has(name)));
         if (showName) {
             ctx.fillStyle   = 'white';
             ctx.font        = (focused ? 'bold 13px ' : 'bold 11px ') + FmtLogic.FONT_NARROW;
@@ -1192,11 +1320,12 @@ function renderDensity(lo, hi) {
             if (utilityOwners.size && !utilityOwners.has(s.thrower)) continue;
             if (s.startRel > hi || s.endRel < lo) continue;
             const p = worldToCanvas(s.X, s.Y); if (!isOnCanvas(p)) continue;
-            const rPx = UtilFXLogic.SMOKE_RADIUS / mapConfig.scale;   // true footprint
-            ctx.beginPath(); ctx.arc(p.x, p.y, rPx, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(170,210,170,0.08)'; ctx.fill();
-            ctx.strokeStyle = col; ctx.globalAlpha = 0.45; ctx.lineWidth = 1.5; ctx.stroke();
-            ctx.globalAlpha = 1;
+            // the true footprint once settled, faint, rimmed in the selection's colour
+            UtilFX.drawSmoke(ctx, s, {
+                tick: Math.min(s.end, s.start + 256), toCanvas: worldToCanvas,
+                scale: mapConfig.scale, walkable: utilWalkable(), alpha: 0.3,
+                outline: ownerColor(sel, s.thrower, col),
+            });
         }
         if (showUtil.fire) for (const s of u.infernos) {
             if (utilityOwners.size && !utilityOwners.has(s.thrower)) continue;
@@ -1215,7 +1344,8 @@ function renderDensity(lo, hi) {
             const pts = trail.filter(pt => pt.rel >= lo && pt.rel <= hi);
             if (pts.length < 2) continue;
             ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-            ctx.strokeStyle = col; ctx.globalAlpha = 0.22; ctx.lineWidth = 1.5;
+            ctx.strokeStyle = ownerColor(sel, trail[0] && trail[0].thrower, col);
+            ctx.globalAlpha = 0.22; ctx.lineWidth = 1.5;
             ctx.beginPath();
             const p0 = worldToCanvas(pts[0].X, pts[0].Y);
             ctx.moveTo(p0.x, p0.y);
@@ -1245,19 +1375,37 @@ function renderDensity(lo, hi) {
             const drops = u.items.filter(it => it.event === 'drop' && it.tick >= lo && it.tick <= hi);
             if (drops.length) GroundItems.draw(ctx, { items: drops, worldToCanvas, isOnCanvas, alpha: 0.55 });
         }
+        // Where the bomb went down (filled) and was defused (hollow) inside the
+        // window. Playback's "where is it now" plus progress ring needs a
+        // playhead; a window can still say where every plant happened.
+        if (showUtil.bomb && u.bomb && u.bomb.length) {
+            for (const b of u.bomb) {
+                if (b.tick < lo || b.tick > hi) continue;
+                if (b.event !== 'plant' && b.event !== 'defuse') continue;
+                if (b.X == null || b.Y == null) continue;
+                const p = worldToCanvas(b.X, b.Y); if (!isOnCanvas(p)) continue;
+                ctx.save();
+                ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+                if (b.event === 'plant') { ctx.fillStyle = '#ff3333'; ctx.globalAlpha = 0.8; ctx.fill(); }
+                ctx.strokeStyle = b.event === 'plant' ? 'rgba(255,255,255,0.85)' : '#7fd4ff';
+                ctx.lineWidth = b.event === 'plant' ? 1 : 2; ctx.globalAlpha = 0.9; ctx.stroke();
+                ctx.restore();
+            }
+        }
     });
 
     // Path density: low-alpha trails accumulate into a heatmap where routes
     // repeat. Deaths inside the window get an × marker. Focused players draw
     // stronger; everyone else fades while any focus is active.
-    const anyFocus = focusedPlayers.size > 0;
     selectedRounds.forEach((sel, k) => {
-        const tr = tracks[keyOf(sel)];
+        const key = keyOf(sel);
+        const tr = tracks[key];
         if (!tr) return;
         const col = selColor(sel, k);
+        const anyFocus = hasFocus();
 
         for (const [name, samples] of tr.players) {
-            const focused   = focusedPlayers.has(name);
+            const focused   = isFocused(name);
             const pathAlpha = anyFocus ? (focused ? 0.32 : 0.04) : 0.14;
             const markAlpha = anyFocus ? (focused ? 1.0  : 0.15) : 0.9;
             const startI = Math.max(0, lowerIdx(samples, lo - 1, s => s.rel) + 1);
@@ -1277,7 +1425,7 @@ function renderDensity(lo, hi) {
                 else ctx.lineTo(p.x, p.y);
             }
             const drawCol = colorMode === 'team'
-                ? ((samples[startI] || samples[0] || {}).side === 'ct' ? '#4a9eff' : '#ffaa22')
+                ? ((samples[startI] || samples[0] || {}).side === 'ct' ? CT_COL : T_COL)
                 : col;
             ctx.strokeStyle = drawCol; ctx.globalAlpha = pathAlpha;
             ctx.stroke();
@@ -1319,8 +1467,8 @@ function buildMatchSections() {
             <div class="match-head" id="mhead-${mi}">
                 <span class="mtag" style="--mc:${matchColor(mi)}">M${mi + 1}</span>
                 ${entry}
-                <span class="mlabel">${M.label}</span>
-                <span class="mmode">${M.mode}</span>
+                <span class="mlabel">${FmtLogic.esc(M.label)}</span>
+                <span class="mmode">${FmtLogic.esc(M.mode)}</span>
                 <span class="mscore" id="mscore-${mi}"></span>
                 <span class="mcount" id="mcount-${mi}"></span>
                 ${only}
@@ -1397,15 +1545,15 @@ function renderScopeBar() {
             ? 'Search every match in the corpus - the overlay can still only draw '
               + (ctx.map || 'one map')
             : '';
-        return `<button type="button" class="sb-seg${on}" data-kind="${k}" title="${title}">`
-             + ScopeLogic.label(k, ctx, counts) + '</button>';
+        return `<button type="button" class="sb-seg${on}" data-kind="${k}" title="${FmtLogic.esc(title)}">`
+             + FmtLogic.esc(ScopeLogic.label(k, ctx, counts)) + '</button>';
     }).join('');
     if (scopeMapEl) {
         // Which radar this page draws. On an all-maps scope it repoints the
         // canvas without narrowing the question; otherwise it IS the map scope.
         const maps = scopeState.maps || [];
         scopeMapEl.innerHTML = maps.map(m =>
-            `<option value="${m.map}">${MapsLogic.label(m.map)} (${m.n})</option>`).join('');
+            `<option value="${FmtLogic.esc(m.map)}">${FmtLogic.esc(MapsLogic.label(m.map))} (${m.n})</option>`).join('');
         scopeMapEl.value = ctx.map || '';
         scopeMapEl.style.display = maps.length > 1 ? '' : 'none';
         scopeMapEl.title = scopeState.kind === 'all'
@@ -1521,6 +1669,7 @@ function syncScopeUrl(state) {
 function onScopeChanged(state) {
     scopeState = state;
     renderScopeBar();
+    renderFlow();
     syncScopeRail();
     syncRailFocus(state);
     syncScopeUrl(state);
@@ -1570,12 +1719,20 @@ function buildRoundGridFor(mi) {
         grid.appendChild(btn);
     });
 
-    // Header score (CT-side wins : T-side wins)
+    // Header score: Team 1 : Team 2, i.e. the match result. It used to count
+    // CT-side wins against T-side wins, which is not a score at all once the
+    // teams swap sides at halftime - 13:9 read as the result and wasn't.
+    // Colours follow the fixed-identity convention (Team 1 = first-half CT).
     const score = document.getElementById('mscore-' + mi);
     if (score) {
-        const ct = MATCHES[mi].rounds.filter(r => (r.winner || '').toLowerCase() === 'ct').length;
-        const t  = MATCHES[mi].rounds.filter(r => (r.winner || '').toLowerCase() === 't').length;
-        score.innerHTML = `<span class="ct">${ct}</span>:<span class="t">${t}</span>`;
+        let t1 = 0, t2 = 0;
+        MATCHES[mi].rounds.forEach(r => {
+            const w = (r.winner || '').toLowerCase();
+            if (w !== 'ct' && w !== 't') return;
+            if (teamIdForSide(r.round_num, w) === 1) t1++; else t2++;
+        });
+        score.innerHTML = `<span class="ct">${t1}</span>:<span class="t">${t2}</span>`;
+        score.title = `Team 1 ${t1} : ${t2} Team 2 - rounds won`;
     }
 
     buildRoundFiltersFor(mi);
@@ -1584,16 +1741,30 @@ function buildRoundGridFor(mi) {
 // Render one match's T1/T2 CT/T-win filter checkboxes. Each adds or removes
 // exactly the rounds matching its def (ROUND_FILTER_DEFS), and because the
 // four buckets are disjoint, checking several is a union with no double-count.
+//
+// Laid out one line per team, headed by who that team WAS - "T1 CT-wins"
+// asked the reader to know which roster the app calls Team 1.
 function buildRoundFiltersFor(mi) {
     const box = document.getElementById('rfilters-' + mi);
     if (!box) return;
     box.innerHTML = '';
-    ROUND_FILTER_DEFS.forEach(def => {
-        const label = document.createElement('label');
-        label.className = 'chk-inline';
-        label.innerHTML = `<input type="checkbox" data-key="${def.key}"> ${def.label}`;
-        label.querySelector('input').onchange = e => applyRoundFilter(mi, def, e.target.checked);
-        box.appendChild(label);
+    const names = matchTeamNames(MATCHES[mi]);
+    [1, 2].forEach(team => {
+        const line = document.createElement('div');
+        line.className = 'rfilter-team ' + (team === 1 ? 'ct' : 't');
+        const who = names[team];
+        const shown = who.slice(0, 3).join(', ') + (who.length > 3 ? ` +${who.length - 3}` : '');
+        line.innerHTML = `<span class="rfilter-who" title="${FmtLogic.esc(who.join(', '))}">`
+            + `Team ${team}${shown ? ' · ' + FmtLogic.esc(shown) : ''}</span>`;
+        ROUND_FILTER_DEFS.filter(def => def.team === team).forEach(def => {
+            const label = document.createElement('label');
+            label.className = 'chk-inline';
+            label.title = `Every round Team ${team} won on the ${def.side.toUpperCase()} side`;
+            label.innerHTML = `<input type="checkbox" data-key="${def.key}"> ${def.label}`;
+            label.querySelector('input').onchange = e => applyRoundFilter(mi, def, e.target.checked);
+            line.appendChild(label);
+        });
+        box.appendChild(line);
     });
     syncRoundFilterCheckboxes(mi);
 }
@@ -1659,7 +1830,7 @@ function buildPlayerGroups() {
         const block = document.createElement('div');
         block.className = 'pmatch-block';
         block.innerHTML = `
-            <div class="pmatch-head"><span class="mtag" style="--mc:${matchColor(M.idx)}">M${M.idx + 1}</span><span>${M.label}</span></div>
+            <div class="pmatch-head"><span class="mtag" style="--mc:${matchColor(M.idx)}">M${M.idx + 1}</span><span>${FmtLogic.esc(M.label)}</span></div>
             <div class="pgroup-pair">
                 <div class="pgroup"><div class="pgroup-head ct"><span>Team 1</span></div><div class="pgroup-rows" data-team="1"></div></div>
                 <div class="pgroup"><div class="pgroup-head t"><span>Team 2</span></div><div class="pgroup-rows" data-team="2"></div></div>
@@ -1687,7 +1858,7 @@ function buildPlayerRow(p) {
     row.dataset.name = encodeURIComponent(p.name);
     row.innerHTML = `
         <input type="checkbox" title="Show on map">
-        <span class="player-name" title="Show/hide on map">${p.name}</span>
+        <span class="player-name" title="Show/hide on map">${FmtLogic.esc(p.name)}</span>
         <span class="util-btn" title="Utility spotlight - additive, toggle this player's smokes/flashes/HE/nades">💣</span>
         <span class="focus-btn" title="Spotlight - additive, highlight this player and dim everyone else">◎</span>`;
     const setSelected = on => {
@@ -1745,7 +1916,130 @@ function addMatchingPlayers() {
 
 const LEGEND_CHIP_CAP = 16;   // above this, one summary chip per match instead
 
+/**
+ * Markers on the playback timeline: one per search moment that put a round on
+ * the map, in that round's colour, at its time into the round - so "where in
+ * this round is the thing I searched for" is on the bar, and a click jumps
+ * there. Rebuilt with the legend, which already runs on every selection,
+ * freeze-time and colour change - the three things that move a marker.
+ */
+function buildMomentMarks() {
+    if (!timelineMarksEl) return;
+    // A round taken off the map forgets its moments, or re-adding it by hand
+    // later would bring back markers for a search that no longer applies.
+    const live = new Set(selectedRounds.map(keyOf));
+    for (const k of [...roundMoments.keys()]) if (!live.has(k)) roundMoments.delete(k);
+    for (const k of [...roundNames.keys()]) if (!live.has(k)) roundNames.delete(k);
+
+    const moments = [];
+    const roundInfo = new Map();          // keyOf(sel) -> {sel, i}, for the legend
+    selectedRounds.forEach((sel, i) => {
+        const k = keyOf(sel), tr = tracks[k];
+        if (!tr) return;
+        roundInfo.set(k, { sel, i });
+        const M = MATCHES[sel.m];
+        for (const mo of roundMoments.get(k) || []) {
+            const kind = AnalyserFlowLogic.kindToken(mo.kind);
+            moments.push({ key: k, tick: mo.tick, t0: tr.t0, len: tr.len, kind,
+                           groups: { kind, round: k, match: String(sel.m) },
+                           title: `R${sel.rn}${M ? ' · ' + M.label : ''} · ${mo.label}` });
+        }
+    });
+    const marks = AnalyserFlowLogic.timelineMarks(moments, maxLen);
+
+    // Label, colour and order of one legend group. Round and match colours
+    // are the ones the map draws that selection in (roundColor/matchColor -
+    // what Display → Color "By Round"/"By Match" uses), so the two agree.
+    const meta = (by, key) => {
+        if (by === 'kind') return { label: MomentRowLogic.typeLabel({ type: key }) || key,
+                                    color: `var(--kind-${key}, var(--dim))` };
+        if (by === 'round') {
+            const ri = roundInfo.get(key);
+            if (!ri) return { label: key, color: 'var(--dim)' };
+            const M = MATCHES[ri.sel.m];
+            return { label: `R${ri.sel.rn}${M ? ' · ' + M.label : ''}`, color: roundColor(ri.i), order: ri.i };
+        }
+        const mi = Number(key), M = MATCHES[mi];
+        return { label: M ? M.label : key, color: matchColor(mi), order: mi };
+    };
+    const by = markColourBy;
+    const colourOf = new Map();
+    const colour = key => {
+        if (!colourOf.has(key)) colourOf.set(key, meta(by, key).color);
+        return colourOf.get(key);
+    };
+    timelineMarksEl.innerHTML = marks
+        .filter(m => !hiddenMarkGroups.has(m.groups[by]))
+        .map(m =>
+            `<button type="button" class="tl-mark" data-rel="${m.rel}"`
+            + ` style="--p:${m.frac};--c:${colour(m.groups[by])}"`
+            + ` title="${FmtLogic.esc(m.title + ' · ' + formatClock(m.rel / TICKRATE))}"></button>`).join('');
+    renderMarkLegend(marks, meta);
+}
+
+/** Round chips past this many collapse into "+N more": a legend of 80 rounds
+ *  is a wall, and past a dozen the colours stop being tellable apart anyway. */
+const MARK_LEGEND_ROUND_CAP = 12;
+
+/**
+ * The timeline legend: the "Colour by" switch, then one toggle per group in
+ * that dimension (TimelineLogic.legendGroups). Every group is listed,
+ * including hidden ones, or a hidden group could never be turned back on.
+ */
+function renderMarkLegend(marks, meta) {
+    if (!timelineLegendEl) return;
+    if (!marks.length) { timelineLegendEl.innerHTML = ''; return; }
+    const by = markColourBy;
+    const groups = TimelineLogic.legendGroups(marks, by, meta);
+    const shown = by === 'round' ? groups.slice(0, MARK_LEGEND_ROUND_CAP) : groups;
+    const names = { kind: 'Type', round: 'Round', match: 'Match' };
+    timelineLegendEl.innerHTML =
+        '<span class="tl-by" role="group" aria-label="Colour markers by">Colour by'
+        + MARK_COLOUR_MODES.map(m =>
+            `<button type="button" class="tl-by-btn${m === by ? ' on' : ''}" data-by="${m}"`
+            + ` aria-pressed="${m === by}">${names[m]}</button>`).join('')
+        + '</span>'
+        + shown.map(g => {
+            const off = hiddenMarkGroups.has(g.key);
+            return `<button type="button" class="tl-leg${off ? ' off' : ''}" data-key="${FmtLogic.esc(g.key)}"`
+                + ` aria-pressed="${!off}" title="${off ? 'Show' : 'Hide'} these markers">`
+                + `<span class="tl-leg-dot" style="--c:${g.color}"></span>`
+                + `${FmtLogic.esc(g.label)} <b>${FmtLogic.num(g.n)}</b></button>`;
+        }).join('')
+        + (groups.length > shown.length
+            ? `<span class="tl-leg-more">+${groups.length - shown.length} more</span>` : '');
+}
+
+/** Time gridlines on the band - the analyser's counterpart of the replayer's
+ *  round blocks, since its rounds are overlaid rather than played in
+ *  sequence. Rebuilt with the legend, i.e. whenever maxLen can change. */
+function buildTimelineGrid() {
+    const el = document.getElementById('timeline-grid');
+    if (!el) return;
+    el.innerHTML = maxLen > 0
+        ? TimelineLogic.gridSeconds(maxLen / TICKRATE).map(sec =>
+            `<div class="tl-grid" style="--p:${(sec * TICKRATE / maxLen).toFixed(5)}">`
+            + `<span>${formatClock(sec)}</span></div>`).join('')
+        : '';
+    syncPlayed();
+}
+
+/** The lifted part of the band: 0 → playhead in playback, the chosen window
+ *  in Density view. Positioned on the thumb's inset scale, like everything
+ *  else on the bar. Called every rendered frame, so it only writes styles. */
+function syncPlayed() {
+    const el = document.getElementById('timeline-played');
+    if (!el) return;
+    if (!(maxLen > 0)) { el.style.width = '0'; return; }
+    let a = 0, b = relTick;
+    if (viewMode === 'density') { a = Math.min(winA, winB); b = Math.max(winA, winB); }
+    el.style.left  = `calc(2px + (100% - 4px) * ${a / maxLen})`;
+    el.style.width = `calc((100% - 4px) * ${Math.max(0, b - a) / maxLen})`;
+}
+
 function buildLegend() {
+    buildTimelineGrid();
+    buildMomentMarks();
     legendEl.innerHTML = '';
     if (selectedRounds.length < 1) return;
     const multiMatch = new Set(selectedRounds.map(s => s.m)).size > 1 || MATCHES.length > 1;
@@ -1814,6 +2108,10 @@ function syncSelectionUI() {
     });
     const pc = document.getElementById('player-count');
     if (pc) pc.textContent = roster.length ? `- ${selectedPlayers.size}/${roster.length} shown` : '';
+    const cf = document.getElementById('btnClearFocus');
+    if (cf) cf.style.display = focusedPlayers.size ? '' : 'none';
+    if (tabRoundsNEl) tabRoundsNEl.textContent = selectedRounds.length ? String(selectedRounds.length) : '';
+    renderFlow();
 }
 
 function syncSliders() {
@@ -1825,22 +2123,117 @@ function syncSliders() {
         timelineA.style.display = 'none';
         timeline.value = relTick;
     }
+    syncPlayed();
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Controls
 // ═══════════════════════════════════════════════════════════════════════════
+/**
+ * Switch the sidebar to one tab - same pattern as the stats page's
+ * .tab-bar/.tab-btn: only one .tab-panel shows at a time. `reveal` also
+ * scrolls the sidebar into view, for a click that came from elsewhere on the
+ * page (the flow strip, the empty-map card); a tab-bar click never scrolls.
+ */
+function showSideTab(name, reveal) {
+    const panel = document.getElementById('side-tab-' + name);
+    if (!panel) return;
+    document.querySelectorAll('.tab-btn[data-side-tab]').forEach(b =>
+        b.classList.toggle('active', b.dataset.sideTab === name));
+    document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p === panel));
+    if (reveal) {
+        const side = document.getElementById('side');
+        if (side) side.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Flow strip + empty-map card (static/analyserflow.logic.js)
+// ═══════════════════════════════════════════════════════════════════════════
+// The page's steps: 1 Matches (the scope bar) → 2 Find → 3 Results → 4 On the
+// map. A query never draws anything by itself; these two surfaces are what
+// say so, and offer the step that connects them.
+function onQueryResults(res) {
+    lastResults = res;
+    renderFlow();
+}
+
+function renderFlow() {
+    if (typeof AnalyserFlowLogic === 'undefined') return;
+    const spec = (typeof Analyser !== 'undefined') ? Analyser.getSpec() : null;
+    const input = {
+        describe: spec ? QueryLogic.describe(spec, Analyser.getFields()) : '',
+        conditionCount: spec ? QueryLogic.conditionCount(spec) : 0,
+        results: lastResults,
+        overlayRounds: selectedRounds.length,
+        heatOn: !!(lastResults && lastResults.heatOn),
+        // The radar the canvas draws - the overlay skips every other map.
+        map: mapName || (SCOPE_CTX.map ? MapsLogic.canonical(SCOPE_CTX.map) : ''),
+        mapLabel: MapsLogic.label(mapName || SCOPE_CTX.map) || '',
+    };
+    const steps = AnalyserFlowLogic.steps(input);
+    for (const key of ['find', 'results', 'map']) {
+        const btn = document.querySelector(`.flow-step[data-flow="${key}"]`);
+        const val = document.getElementById('flow-' + key);
+        if (!btn || !val) continue;
+        const st = steps[key];
+        val.textContent = st.text;
+        // The Find value ellipses on a narrow strip; the tooltip carries it whole.
+        btn.title = key === 'find' ? `${st.text}\n\n${st.title}` : st.title;
+        ['done', 'next', 'warn', 'idle'].forEach(c => btn.classList.toggle(c, c === st.state));
+    }
+    const mapBtn = document.querySelector('.flow-step[data-flow="map"]');
+    if (mapBtn && steps.map.state === 'next' && lastMapState !== 'next') {
+        // Restart the animation: removing and re-adding the class in one
+        // frame would be coalesced, so force a reflow between them.
+        mapBtn.classList.remove('pulse');
+        void mapBtn.offsetWidth;
+        mapBtn.classList.add('pulse');
+    }
+    lastMapState = steps.map.state;
+
+    const card = AnalyserFlowLogic.emptyCard(input);
+    const text = document.getElementById('map-empty-text');
+    const ov = document.getElementById('me-overlay');
+    const heat = document.getElementById('me-heat');
+    if (text) text.textContent = card.text;
+    if (ov) {
+        ov.style.display = card.overlayRounds ? '' : 'none';
+        ov.textContent = `▶ Put ${card.overlayRounds} round${card.overlayRounds === 1 ? '' : 's'} on the map`;
+    }
+    if (heat) heat.style.display = card.canHeat ? '' : 'none';
+}
+
+function wireFlow() {
+    document.querySelectorAll('.flow-step[data-flow]').forEach(btn => btn.addEventListener('click', () => {
+        const step = btn.dataset.flow;
+        if (step === 'find') showSideTab('find', true);
+        else if (step === 'map') {
+            // "Next" means the map is empty with results waiting - the card on
+            // the map is where that is answered, so go there, not to a tab.
+            if (btn.classList.contains('next')) {
+                const wrap = document.getElementById('map-wrap');
+                if (wrap) wrap.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            } else showSideTab('rounds', true);
+        } else if (step === 'results') {
+            const r = document.getElementById('results-wrap');
+            if (r) r.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        }
+    }));
+    const ov = document.getElementById('me-overlay');
+    if (ov) ov.addEventListener('click', () => { if (typeof Analyser !== 'undefined') Analyser.overlayAll(); });
+    const heat = document.getElementById('me-heat');
+    if (heat) heat.addEventListener('click', () => { if (typeof Analyser !== 'undefined') Analyser.setHeat(true); });
+    const byHand = document.getElementById('me-rounds');
+    if (byHand) byHand.addEventListener('click', () => showSideTab('rounds', true));
+    renderFlow();
+}
+
 function wireControls() {
-    // Sidebar tab bar (Rounds/Player/Display) - same click pattern as the
-    // stats page's .tab-bar/.tab-btn: only one .tab-panel shows at a time.
     document.querySelectorAll('.tab-btn[data-side-tab]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            document.querySelectorAll('.tab-btn[data-side-tab]').forEach(b => b.classList.remove('active'));
-            document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-            btn.classList.add('active');
-            document.getElementById('side-tab-' + btn.dataset.sideTab).classList.add('active');
-        });
+        btn.addEventListener('click', () => showSideTab(btn.dataset.sideTab));
     });
+    wireFlow();
 
     // Shared pan/zoom (wheel = zoom-at-cursor, drag = pan, dbl-click = reset).
     // Redraw on interaction while paused; the play loop already redraws each frame.
@@ -1858,6 +2251,38 @@ function wireControls() {
     };
     timelineA.oninput = e => { winA = Number(e.target.value); render(); };
 
+    // A moment marker jumps the playhead to it (in Density view: pulls the
+    // window's end there, the handle that plays the part of the playhead).
+    if (timelineMarksEl) timelineMarksEl.addEventListener('click', e => {
+        const mk = e.target.closest('.tl-mark');
+        if (!mk) return;
+        const rel = Math.max(0, Math.min(maxLen, Number(mk.dataset.rel)));
+        if (viewMode === 'density') winB = rel;
+        else { pause(); relTick = rel; }
+        syncSliders();
+        render();
+    });
+
+    // The legend under the timeline: "Colour by" switches what a marker's
+    // colour means; a group entry hides or shows its markers.
+    if (timelineLegendEl) timelineLegendEl.addEventListener('click', e => {
+        const mode = e.target.closest('[data-by]');
+        if (mode) {
+            if (mode.dataset.by === markColourBy) return;
+            markColourBy = mode.dataset.by;
+            hiddenMarkGroups.clear();
+            try { localStorage.setItem(MARK_COLOUR_KEY, markColourBy); }
+            catch (err) { /* storage blocked - the switch still works this session */ }
+            buildMomentMarks();
+            return;
+        }
+        const g = e.target.closest('.tl-leg[data-key]');
+        if (!g) return;
+        const key = g.dataset.key;
+        if (hiddenMarkGroups.has(key)) hiddenMarkGroups.delete(key); else hiddenMarkGroups.add(key);
+        buildMomentMarks();
+    });
+
     document.querySelectorAll('.speed-btn').forEach(b => b.onclick = function () {
         speedMult = parseFloat(this.dataset.speed);
         document.querySelectorAll('.speed-btn').forEach(x => x.classList.remove('active'));
@@ -1871,6 +2296,7 @@ function wireControls() {
             pause();
             if (winB <= 0 || winB > maxLen) winB = maxLen;
         }
+        syncViewOnly();
         syncSliders();
         render();
     });
@@ -1895,6 +2321,7 @@ function wireControls() {
         document.querySelectorAll('[data-color]').forEach(x => x.classList.remove('active'));
         this.classList.add('active');
         syncSelectionUI();
+        buildFeedKills();   // the feed's round tags take the round colour
         buildLegend();
         render();
     });
@@ -1923,6 +2350,8 @@ function wireControls() {
         render();
     };
 
+    syncViewOnly();
+
     document.getElementById('chkTrails').onchange = e => {
         showTrails = e.target.checked;
         render();
@@ -1942,9 +2371,16 @@ function wireControls() {
     playerSearch.oninput = applyPlayerSearch;
     playerSearch.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addMatchingPlayers(); } });
 
-    // Space = play/pause, ←/→ = step one tick (Shift = 1 second). Ignored while typing.
+    // Space = play/pause, ←/→ = step one tick (Shift = 1 second). Left alone
+    // whenever a control that uses those keys itself has focus: a text box, a
+    // dropdown (the unit/sort/break-down selects), or any slider other than
+    // the timeline's own two - the HUD size slider's arrows used to move the
+    // playhead instead. A focused BUTTON is still ours: after clicking Play,
+    // Space should pause, not press Play again.
     document.addEventListener('keydown', e => {
-        if (e.target.tagName === 'INPUT' && e.target.type === 'text') return;
+        const t = e.target, tag = t && t.tagName;
+        if (tag === 'SELECT' || tag === 'TEXTAREA' || (t && t.isContentEditable)) return;
+        if (tag === 'INPUT' && !(t === timeline || t === timelineA)) return;
         if (e.code === 'Space') {
             e.preventDefault();
             isPlaying ? pause() : play();
@@ -1964,6 +2400,13 @@ function wireControls() {
         selectedPlayers.clear(); focusedPlayers.clear();
         syncSelectionUI(); rebuild();
     };
+    // Every ◎ spotlight off, with everyone left
+    // on the map. "None" was the only reset, and it also hid every player.
+    const clearFocusBtn = document.getElementById('btnClearFocus');
+    if (clearFocusBtn) clearFocusBtn.onclick = () => {
+        focusedPlayers.clear();
+        syncSelectionUI(); render();
+    };
     document.getElementById('btnClearRounds').onclick = clearOverlayRounds;
 
     const layerRow = document.getElementById('layer-row');
@@ -1976,6 +2419,18 @@ function wireControls() {
         render();
     });
     updateLayerButtons();
+}
+
+/** Grey out the Display options Density view cannot draw (trails, names,
+ *  sound rings and the kill feed all need a playhead) instead of leaving them
+ *  looking live and doing nothing. */
+function syncViewOnly() {
+    const na = viewMode === 'density';
+    document.querySelectorAll('.pb-only').forEach(el => {
+        el.classList.toggle('na', na);
+        el.setAttribute('aria-disabled', na ? 'true' : 'false');
+        el.querySelectorAll('input, button').forEach(c => { c.disabled = na; });
+    });
 }
 
 // Take every round back off the map. Wired to the Rounds tab's "Clear all"
@@ -1999,13 +2454,21 @@ function pause() {
     isPlaying = false;
     document.getElementById('btnPlay').classList.remove('active');
 }
+// Real time at 1x. The clock advances by exactly the ticks it consumed
+// (`lastFrameTime += due * interval`), keeping the remainder: resetting it to
+// `ts` threw away up to a tick per frame, so 1x ran ~6% slow at 60 Hz and ~25%
+// slow at 144 Hz - the same defect the clip preview had (instantreplay.js).
+// After a real stall (a backgrounded tab stops rAF) the clock resyncs instead
+// of replaying the lost time in one jump.
+const MAX_CATCHUP_SECONDS = 0.25;
 function animate(ts) {
     if (!isPlaying) return;
     const interval = 1000 / (TICKRATE * speedMult);
-    if (ts - lastFrameTime >= interval) {
-        const steps = Math.max(1, Math.floor((ts - lastFrameTime) / interval));
-        lastFrameTime = ts;
-        relTick += steps;
+    const due = Math.floor((ts - lastFrameTime) / interval);
+    if (due > 0) {
+        const cap = Math.max(1, Math.round(MAX_CATCHUP_SECONDS * TICKRATE * speedMult));
+        if (due > cap) { relTick += cap; lastFrameTime = ts; }
+        else { relTick += due; lastFrameTime += due * interval; }
         if (relTick >= maxLen) { relTick = maxLen; render(); pause(); return; }
         render();
     }
@@ -2031,7 +2494,7 @@ function animate(ts) {
  *   - a match the page wasn't opened with isn't loaded, and loading it is a
  *     fetch, so this is async.
  *
- * @param {Array<{match: string, round: number, player?: string}>} picks
+ * @param {Array<{match: string, round: number, players?: string[]}>} picks
  *        matched moment rows
  * @returns {Promise<void>} reports skipped rows through setStatus()
  */
@@ -2041,7 +2504,9 @@ async function addQueryRounds(picks) {
     for (const p of picks) {
         const mi = MATCHES.findIndex(M => M.file === p.match);
         if (mi < 0) { skipped.unknown++; continue; }
-        wanted.push({ mi, rn: p.round, map: p.map, player: p.player });
+        wanted.push({ mi, rn: p.round, map: p.map, moments: p.moments || [],
+                      players: p.players || (p.player ? [p.player] : []),
+                      named: p.named || [] });
     }
     if (!wanted.length) {
         setStatus(`Those moments are on another map - ${skipped.unknown} skipped. `
@@ -2069,15 +2534,19 @@ async function addQueryRounds(picks) {
             continue;
         }
         if (!M.roundByNum.has(w.rn)) continue;
+        // Recorded even when the round is already on the map: overlaying a
+        // second result from the same round adds its marker to that round.
+        const k = keyOf({ m: w.mi, rn: w.rn });
+        if (w.moments.length) roundMoments.set(k, (roundMoments.get(k) || []).concat(w.moments));
+        // The players the round's moments name must be drawn at all, and
+        // keep their names under Auto while their moment plays (roundNames) -
+        // nothing else marks them; emphasis is the user's own ◎.
+        w.players.forEach(n => selectedPlayers.add(n));
+        if (w.named.length) roundNames.set(k, (roundNames.get(k) || []).concat(w.named));
         if (selectedRounds.some(s => s.m === w.mi && s.rn === w.rn)) continue;
         selectedRounds.push({ m: w.mi, rn: w.rn });
         added++;
     }
-
-    // Focus the players the query was about, so an overlay of 12 rounds isn't
-    // 60 indistinguishable dots.
-    const names = [...new Set(picks.map(p => p.player).filter(Boolean))];
-    names.forEach(n => { selectedPlayers.add(n); focusedPlayers.add(n); });
 
     hideLoading();
     syncSelectionUI();
@@ -2095,7 +2564,7 @@ async function addQueryRounds(picks) {
 // ═══════════════════════════════════════════════════════════════════════════
 if (typeof Analyser !== 'undefined') {
     Analyser.init({ onAddRounds: addQueryRounds, onClearRounds: clearOverlayRounds,
-                    onHeat: setQueryHeat,
+                    onHeat: setQueryHeat, onResults: onQueryResults,
                     onScope: onScopeChanged, onMapChange: goToMap });
     if (scopeSegsEl) {
         scopeSegsEl.addEventListener('click', e => {

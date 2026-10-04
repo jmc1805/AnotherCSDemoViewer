@@ -856,6 +856,12 @@ document.getElementById('match-rows')?.addEventListener('click', async e => {
 function updateStatusBar() {
     const rows = [...document.querySelectorAll('.match-row')];
     const total = rows.length;
+    document.querySelector('.topbar-count').textContent = `${total} match${total !== 1 ? 'es' : ''} processed`;
+    // The status bar is only rendered when there are matches, but
+    // populateRows() calls this on every load - so with none (every fresh
+    // install's first screen) each write below hit null and threw. The empty
+    // state has nothing to count, so there is nothing more to do.
+    if (!document.getElementById('sb-total')) return;
     const visible = rows.filter(r => !r.classList.contains('hidden')).length;
     const selected = rows.filter(r => r.querySelector('.row-check').checked).length;
     document.getElementById('sb-total').textContent = total;
@@ -864,7 +870,6 @@ function updateStatusBar() {
     document.getElementById('sb-filtered').textContent = total - visible;
     const bytes = rows.filter(r => !r.classList.contains('hidden')).reduce((a, r) => a + (Number(r.dataset.size) || 0), 0);
     document.getElementById('sb-size').textContent = (bytes / 1048576).toFixed(1);
-    document.querySelector('.topbar-count').textContent = `${total} match${total !== 1 ? 'es' : ''} processed`;
 }
 
 // Wait for the asset manifest too, so the first paint can show rank icons rather
@@ -879,7 +884,7 @@ Promise.all([summaryReady, Assets.load()]).then(() => {
 //
 // One progress bar per demo, upload and parse on the same bar: the stage name
 // is drawn inside it and the ETA beside it. The server reports the parse half
-// (see _PARSE_STAGE_WEIGHTS in app.py); the upload half is measured here from
+// (see parseStageWeights in internal/webserver); the upload half is measured here from
 // XHR upload events, which is the whole reason this is not a fetch() - fetch
 // has no upload progress.
 (function () {
@@ -895,6 +900,9 @@ Promise.all([summaryReady, Assets.load()]).then(() => {
     // browser on the same machine as the server, where the upload is a local
     // file copy against a parse of several seconds.
     const UPLOAD_SHARE = 0.15;
+    // How many demos stream to the server at once. Not a pacing weight: each
+    // one holds a full-size .part-* on disk while it runs.
+    const UPLOAD_CONCURRENCY = 3;
     const POLL_MS = 700;   // the server refreshes its fraction every 250 ms
 
     const STAGE_LABELS = {
@@ -1026,11 +1034,21 @@ Promise.all([summaryReady, Assets.load()]).then(() => {
         if (!files.length) return;
         if (!queueItems.length) renderQueue(files);
         uploadBtn.disabled = true;
-        // Uploads run together, as they always have; each row tracks its own job.
-        await Promise.all(queueItems.map(async rec => {
-            const jobId = await uploadDemo(rec);
-            if (jobId) await pollJob(rec, jobId);
+        // Uploads used to run all at once (Promise.all over every row). A demo
+        // is hundreds of MB and each in-flight upload holds its own .part-*
+        // beside the destination, so a 24-file queue meant 24 simultaneous
+        // multi-hundred-MB writes into data/demos/. UPLOAD_CONCURRENCY bounds
+        // the writes; the SERVER bounds the parses (see parseConcurrency), and
+        // the two must stay separate - polling is deliberately outside the pool
+        // so a queued parse never holds an upload slot hostage.
+        const jobIds = new Array(queueItems.length).fill(null);
+        let nextUpload = 0;
+        await Promise.all(Array.from({length: Math.min(UPLOAD_CONCURRENCY, queueItems.length)}, async () => {
+            for (let i = nextUpload++; i < queueItems.length; i = nextUpload++) {
+                jobIds[i] = await uploadDemo(queueItems[i]);
+            }
         }));
+        await Promise.all(queueItems.map((rec, i) => jobIds[i] ? pollJob(rec, jobIds[i]) : null));
         uploadBtn.disabled = false; uploadBtn.textContent = 'Upload & Process'; fileInput.value = '';
         const hasError = queueItems.some(rec => rec.el.classList.contains('error'));
         if (hasError) {

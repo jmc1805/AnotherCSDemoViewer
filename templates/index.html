@@ -189,6 +189,36 @@
         }
         .dd-popover .ctl-box { width: 100%; flex-wrap: wrap; box-sizing: border-box; }
 
+        /* Custom clip popover (✂ Clip) and its marks on the timeline. */
+        .clip-popover { width: 320px; }
+        .clip-pop-head { display: flex; align-items: center; justify-content: space-between; }
+        .clip-marks, .clip-save-row { display: flex; gap: 6px; flex-wrap: wrap; }
+        .clip-mark-info { font-size: 12px; color: var(--dim); line-height: 1.5; min-height: 3em; }
+        .clip-mark-info b { color: var(--text); font-weight: 600; }
+        .clip-mark-info .clip-err { color: var(--loss); }
+        #clip-name {
+            width: 100%; box-sizing: border-box; padding: 5px 8px; font: inherit; font-size: 12px;
+            background: var(--surface); color: var(--text);
+            border: 1px solid var(--border); border-radius: var(--radius-sm);
+        }
+        .clip-pop-msg { font-size: 12px; color: var(--dim); min-height: 1.2em; }
+        .clip-pop-msg.clip-err { color: var(--loss); }
+        #timeline-clip { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+        .tl-clip-range {
+            position: absolute; top: 0; bottom: 0;
+            background: color-mix(in srgb, var(--accent) 18%, transparent);
+            border-left: 2px solid var(--accent); border-right: 2px solid var(--accent);
+        }
+        .tl-clip-mark { position: absolute; top: 0; bottom: 0; width: 2px; transform: translateX(-50%); background: var(--accent); }
+        .my-clips { width: 100%; max-width: 1500px; padding: 0 16px 24px; box-sizing: border-box; margin: 0 auto; }
+        .my-clips-title {
+            font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: var(--dim);
+            margin-bottom: 8px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap;
+        }
+        .my-clips-hint { letter-spacing: 0; text-transform: none; color: var(--dimmer); font-size: 11px; }
+        .my-clips .m-label, .my-clips .m-round { cursor: pointer; }
+        .my-clips .m-label:hover { color: var(--accent); }
+
         .panel {
             background: var(--panel);
             border: 1px solid var(--border-soft);
@@ -382,130 +412,211 @@
             padding: 0 16px;
         }
 
-        /* Round Navigator */
-        #round-nav {
-            width: 100%;
-            max-width: 1500px;
-            margin-bottom: 10px;
-            /* The row above is centred and leaves margins; these two full-width
-               strips ran into the window edge below 1500px, clipping the frame
-               counter at the right. */
-            padding: 0 16px;
-        }
-        #round-nav-title {
-            font-size: 10px;
-            letter-spacing: 3px;
-            color: var(--text-dim);
-            text-transform: uppercase;
-            margin-bottom: 6px;
-        }
+        /* ── Round tabs: one row, aligned to the timeline band ──────────────
+           Each round's tab sits directly on top of its block in the band below
+           and is exactly as wide (viewer.js roundSpanPct - the one function
+           both use), so the two read as one control: the tab says how the
+           round ended and jumps there, the block beneath shows what happened
+           in it. It replaced a separate wrapping grid of 44px buttons that
+           took one or two rows and repeated what the band now shows.
+
+           Icon-forward: the win-condition icon is the most informative part;
+           the number and the redundant, colourblind-safe side letter follow.
+           A narrow tab (a short round, overtime, a small window) sheds those
+           two via container queries below; the icon always stays. The winner's colour is the tab's top
+           bar. */
         #round-btn-scroll {
-            display: flex;
-            gap: 5px;
-            flex-wrap: wrap;
+            position: relative; height: 30px; margin-bottom: 2px;
         }
-        /* Icon-forward round buttons: the win-condition icon is the dominant
-           element (it's the most informative part), round number is a small
-           corner badge, winner side is a colored top bar (+ a small corner
-           letter as a redundant, colorblind-safe cue) rather than CT/T text. */
         .round-btn {
             --wc: transparent;
-            position: relative;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            width: 44px;
-            height: 44px;
-            padding: 0;
-            overflow: hidden;
+            position: absolute; top: 0; bottom: 0;
+            container-type: inline-size;
+            display: flex; align-items: center; justify-content: center; gap: 3px;
+            padding: 3px 1px 0; overflow: hidden;
             background: var(--panel);
-            border: 1px solid var(--border);
-            border-radius: var(--radius-sm);
-            cursor: pointer;
-            transition: background 0.12s, border-color 0.12s;
-            font-family: var(--font-ui);
-            line-height: 1;
+            border: 1px solid var(--border-soft); border-bottom: none;
+            border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+            cursor: pointer; transition: background 0.12s, border-color 0.12s;
+            font-family: var(--font-ui); line-height: 1;
         }
         .round-btn::before {
-            content: '';
-            position: absolute;
-            top: 0; left: 0; right: 0;
-            height: 3px;
-            background: var(--wc);
-            opacity: .9;
+            content: ''; position: absolute; top: 0; left: 0; right: 0; height: 3px;
+            background: var(--wc); opacity: .9;
         }
-        .round-btn:hover { background: var(--border); border-color: var(--accent); }
-        .round-btn.active-round { border-color: var(--accent); background: rgba(74,158,255,0.12); }
-        .round-btn .rnum { position: absolute; top: 5px; left: 6px; font-size: 9px; color: var(--text-dim); font-weight: 700; }
-        .round-btn .rside { position: absolute; top: 5px; right: 6px; font-size: 8px; font-weight: 700; letter-spacing: .5px; }
+        .round-btn:hover { background: var(--elev); border-color: var(--accent); }
+        .round-btn.active-round {
+            border-color: var(--accent);
+            background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+        }
+        .round-btn .rnum  { font-size: 10px; color: var(--text-dim); font-weight: 700; }
+        .round-btn.active-round .rnum { color: var(--text); }
+        .round-btn .rside { font-size: 8px; font-weight: 700; letter-spacing: .5px; }
         .round-btn .rside.ct { color: var(--ct); }
         .round-btn .rside.t  { color: var(--t); }
-        .round-btn .rreason { font-size: 20px; margin-top: 3px; line-height: 1; }
-        .round-btn .rreason-ico { width: 20px; height: 20px; object-fit: contain; opacity: .95; }
-        /* halftime divider */
+        /* The icon is never hidden: below its 16px it shrinks to the tab's
+           content width (cqw = the tab, its own query container). */
+        .round-btn .rreason { font-size: min(15px, 100cqw); line-height: 1; display: flex; flex-shrink: 0; }
+        .round-btn .rreason-ico {
+            width: min(16px, 100cqw); height: min(16px, 100cqw);
+            object-fit: contain; opacity: .95;
+        }
+        /* Narrow tabs shed detail in order of redundancy: the side letter
+           first (the top bar and the block's tint say it too), then the
+           number. The win-condition icon always stays - it is the one thing
+           the block below does not say. The tab's title always names the
+           round, winner and how it ended. */
+        /* Measured: icon 16 + two-digit number 16 + gap = 35px of content;
+           the side letter needs 9 more. */
+        @container (width < 44px) { .round-btn .rside { display: none; } }
+        @container (width < 35px) { .round-btn:has(.rreason) .rnum { display: none; } }
+        @container (max-width: 20px) { .round-btn .rnum { font-size: 8px; letter-spacing: -.5px; } }
+        /* The side swap, continuing the band's dashed divider up through the
+           tab row. */
         .round-divider {
-            width: 2px;
-            min-width: 2px;
-            background: var(--border);
-            border-radius: var(--radius-pill);
-            align-self: stretch;
-            margin: 0 2px;
+            position: absolute; top: 0; bottom: -2px; width: 2px; transform: translateX(-50%);
+            background: repeating-linear-gradient(to bottom, var(--text-dim) 0 3px, transparent 3px 6px);
         }
 
-        /* Timeline */
-        #timeline-wrap { position: relative; margin-bottom: 14px; height: 34px; }
-        /* Segment ticks sit behind everything */
-        #timeline-segments {
-            position: absolute;
-            top: 0; left: 0; right: 0;
-            height: 34px;
-            pointer-events: none;
-            z-index: 1;
-            /* Markers are positioned by percentage and are 1px wide with a
-               -50% transform, so the one for a kill at the very end of the
-               match lands half a pixel past the right edge. That was enough to
-               make the whole DOCUMENT one pixel wider than the viewport and
-               put a horizontal scrollbar under every page of the replayer at
-               any width below ~1500px. They are decoration on a fixed-width
-               strip; clipping them is the correct behaviour, not a workaround. */
-            overflow: hidden;
+        /* ── Timeline: a band of round blocks ─────────────────────────────────
+           Not a line with ticks on it: a 40px band where every round is its
+           own block, tinted by who won it (its number and win icon are on the
+           round tab above it), with the match's
+           events drawn inside the round they happened in. The half-time swap
+           is a dashed divider, the played part is lifted, and the playhead is
+           a line through the whole band - the slider covers the full height,
+           so the band scrubs from anywhere.
+
+           Rows inside the band: bomb glyphs across the top,
+           kills through the middle, utility heads along the bottom.
+
+           Stacking, back to front: band, round blocks, played overlay, event
+           markers, the slider, the locked player's clickable marks, the tip.
+
+           Every layer clips (overflow: hidden): markers are placed by
+           percentage and centred, so one at the very end lands half a pixel
+           past the edge - once enough to widen the whole DOCUMENT and put a
+           horizontal scrollbar under every replayer page below ~1500px. */
+        #timeline-wrap { position: relative; margin-bottom: 14px; height: 40px; }
+        #timeline-track {
+            position: absolute; inset: 0; z-index: 0;
+            background: var(--surface); border: 1px solid var(--border-soft);
+            border-radius: var(--radius-sm);
         }
-        .seg-tick {
-            position: absolute;
-            top: 0;
-            width: 1px;
-            height: 18px;
-            background: rgba(74,158,255,0.35);
-            transform: translateX(-50%);
+        #timeline-segments, #timeline-events, #timeline-hl {
+            position: absolute; inset: 0; pointer-events: none; overflow: hidden;
+            border-radius: var(--radius-sm);
         }
-        .seg-label {
-            position: absolute;
-            top: 20px;
-            font-family: var(--font-ui);
-            font-size: 11px;
-            color: var(--text-dim);
-            transform: translateX(-50%);
-            white-space: nowrap;
-            letter-spacing: 0.5px;
+        #timeline-segments { z-index: 1; }
+        #timeline-events   { z-index: 3; }
+        #timeline-hl       { z-index: 5; }
+        /* One round. Tinted by the winning side; a hairline on its left edge
+           so neighbouring rounds read as separate blocks even where the gap
+           between them is only a few seconds of post-round time. */
+        .tl-round {
+            position: absolute; top: 2px; bottom: 2px; --rc: var(--dim);
+            background: color-mix(in srgb, var(--rc) 13%, transparent);
+            border-left: 1px solid color-mix(in srgb, var(--rc) 30%, transparent);
+            border-radius: var(--radius-xs); overflow: hidden;
         }
+        .tl-round.ct { --rc: var(--ct); }
+        .tl-round.t  { --rc: var(--t); }
+        /* The half-time (and overtime) side swap. */
+        .tl-half {
+            position: absolute; top: 0; bottom: 0; width: 2px; transform: translateX(-50%);
+            background: repeating-linear-gradient(to bottom, var(--text-dim) 0 3px, transparent 3px 6px);
+        }
+        /* The played part, lifted - where the playhead has been. */
+        #timeline-progress {
+            position: absolute; top: 0; bottom: 0; left: 0; z-index: 2; pointer-events: none;
+            background: color-mix(in srgb, var(--accent) 9%, transparent);
+            box-shadow: inset 0 -2px 0 var(--accent);
+            border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+        }
+        /* The slider IS the band: full height, transparent, its thumb the
+           playhead line. The runnable track gets the same height so the thumb
+           isn't centred on an invisible 7px strip. */
         #timeline {
-            position: absolute;
-            top: 4px; left: 0; width: 100%; height: 7px;
-            -webkit-appearance: none; background: transparent; outline: none; cursor: pointer; z-index: 3;
+            position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; z-index: 4;
+            -webkit-appearance: none; appearance: none; background: transparent; outline: none; cursor: pointer;
         }
+        #timeline::-webkit-slider-runnable-track { height: 40px; background: transparent; }
         #timeline::-webkit-slider-thumb {
-            -webkit-appearance: none; width: 18px; height: 18px;
-            background: var(--accent); border-radius: 50%; cursor: pointer; border: 2px solid var(--bg);
+            -webkit-appearance: none; width: 4px; height: 40px; border-radius: var(--radius-xs);
+            background: var(--accent); border: none; cursor: ew-resize;
+            box-shadow: 0 0 0 1px var(--bg), 0 0 8px var(--accent);
         }
-        #timeline-track { position: absolute; top: 4px; left: 0; right: 0; height: 7px; background: var(--border); border-radius: var(--radius-pill); z-index: 0; }
-        #timeline-progress { position: absolute; top:4px; left:0; height:7px; background: var(--accent); pointer-events:none; border-radius:var(--radius-pill); z-index: 1; }
+        #timeline::-moz-range-track { height: 40px; background: transparent; }
+        #timeline::-moz-range-thumb {
+            width: 4px; height: 40px; border-radius: var(--radius-xs); background: var(--accent);
+            border: none; cursor: ew-resize; box-shadow: 0 0 0 1px var(--bg), 0 0 8px var(--accent);
+        }
+        #timeline:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--text), 0 0 8px var(--accent); }
 
-        /* Timeline markers - kill/death ticks drawn on the scrub bar. */
-        .seg-kill { position: absolute; top: 2px; width: 1px; height: 10px; background: rgba(200,210,220,0.30); transform: translateX(-50%); pointer-events: none; }
-        .seg-hl   { position: absolute; top: 0; width: 2px; height: 18px; transform: translateX(-50%); pointer-events: auto; }
+        /* The locked player's kills/deaths: the full band height, above the
+           slider so they stay clickable to seek. */
+        .seg-hl   { position: absolute; top: 0; bottom: 0; width: 2px; transform: translateX(-50%); pointer-events: auto; }
         .seg-hl-kill  { background: #46d17a; box-shadow: 0 0 3px #46d17a; }
         .seg-hl-death { background: #ff5566; box-shadow: 0 0 3px #ff5566; }
+
+        /* ── Event markers (static/timeline.logic.js) ──────────────────────
+           COLOUR IS SIDE, SHAPE IS TYPE: a kill is a line through the middle
+           row, utility a small head in the bottom row (flash round, smoke
+           square, HE triangle, molotov diamond), the bomb a larger glyph in
+           the top row beside the round number. */
+        .tl-ev { position: absolute; transform: translateX(-50%); }
+        .tl-ev, .tl-glyph { --c: var(--dim); }
+        .tl-ev.ct, .tl-sides .ct { --c: var(--ct); }
+        .tl-ev.t,  .tl-sides .t  { --c: var(--t); }
+        .g-kill    { width: 2px; height: 14px; background: var(--c); }
+        .tl-ev.g-kill { top: 13px; }
+        .g-flash   { width: 5px; height: 5px; border-radius: 50%; background: var(--c); }
+        .g-smoke   { width: 5px; height: 5px; background: var(--c); }
+        .g-he      { width: 6px; height: 6px; background: var(--c); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+        .g-molotov { width: 6px; height: 6px; background: var(--c); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+        .tl-ev.g-flash, .tl-ev.g-smoke, .tl-ev.g-he, .tl-ev.g-molotov { top: 30px; }
+        .g-bomb-plant    { width: 10px; height: 10px; background: var(--c); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+        /* A defuse is the plant's diamond, hollow - the same place, undone. */
+        .g-bomb-defuse   { width: 7px; height: 7px; border: 2px solid var(--c); box-sizing: border-box; }
+        .tl-ev.g-bomb-defuse { transform: translateX(-50%) rotate(45deg); }
+        .g-bomb-detonate { width: 11px; height: 11px; background: var(--c);
+            clip-path: polygon(50% 0, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%); }
+        .tl-ev.g-bomb-plant, .tl-ev.g-bomb-detonate { top: 1px; }
+        .tl-ev.g-bomb-defuse { top: 3px; }
+
+        /* Name of the event under the cursor - the markers themselves take no
+           pointer events, so the bar scrubs everywhere. */
+        #timeline-tip {
+            position: absolute; bottom: calc(100% + 2px); left: 0; z-index: 6;
+            padding: 3px 8px; background: var(--elev); color: var(--text);
+            border-radius: var(--radius-sm); font-family: var(--font-ui); font-size: 11px;
+            white-space: nowrap; pointer-events: none;
+        }
+        #timeline-tip[hidden] { display: none; }
+
+        /* Layer toggles under the bar. */
+        .tl-layers {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
+            margin: -4px 0 10px; font-family: var(--font-ui); font-size: 11px;
+        }
+        .tl-layers:empty { display: none; }
+        .tl-layer {
+            display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px;
+            background: none; border: 1px solid var(--border); border-radius: var(--radius-sm);
+            color: var(--dim); font: inherit; cursor: pointer;
+            /* A legend, not a transport control: the page's global button rule
+               (uppercase, bold, tracked) would make it shout. */
+            text-transform: none; letter-spacing: 0; font-weight: 400;
+        }
+        .tl-layer b { font-weight: 400; color: var(--dimmer); }
+        .tl-layer.on { color: var(--text); border-color: var(--border-hi); }
+        .tl-layer:hover { border-color: var(--accent); }
+        .tl-layer:not(.on) .tl-glyph { opacity: .35; }
+        .tl-glyph { display: inline-block; --c: var(--text-dim); flex: 0 0 auto; }
+        .tl-glyph.g-kill { height: 11px; }
+        .tl-glyph.g-bomb-plant { width: 9px; height: 9px; }
+        .tl-sides { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; color: var(--dim); }
+        .tl-sides i { width: 8px; height: 8px; border-radius: var(--radius-xs); background: var(--c); }
 
         /* Telestration overlay - sits exactly over the map canvas. */
         #drawCanvas { position: absolute; inset: 0; width: 100%; height: 100%; border: none; background: transparent; z-index: 2; pointer-events: none; touch-action: none; }
@@ -698,7 +809,7 @@
             .hero-map-ico { height: 32px; }
             .hero-map-name { font-size: 20px; letter-spacing: 1px; }
             .hero-pills { margin-left: 0; }
-            .main-layout, #controls-wrap, #round-nav { padding: 0 10px; }
+            .main-layout, #controls-wrap { padding: 0 10px; }
             /* One panel per line: at this width a shared row cannot hold a
                roster row's name, K/D/A, bar and money without ellipsing all
                four at once - the money column was being clipped mid-figure.
@@ -772,20 +883,24 @@
     </div>
 </div>
 
-<div id="round-nav">
-    <div id="round-nav-title">Rounds</div>
-    <div id="round-btn-scroll">
-        <!-- populated by JS after data loads -->
-    </div>
-</div>
-
 <div id="controls-wrap">
+    <!-- Round tabs, each aligned to its block in the band below
+         (viewer.js buildRoundNav) - populated after data loads. -->
+    <div id="round-btn-scroll" role="toolbar" aria-label="Rounds"></div>
     <div id="timeline-wrap">
         <div id="timeline-track"></div>
         <div id="timeline-progress"></div>
         <div id="timeline-segments"></div>
+        <!-- The match's events (kills, utility, bomb) and the locked player's
+             own kills/deaths - viewer.js buildTimelineEvents/Highlights. -->
+        <div id="timeline-events"></div>
+        <div id="timeline-hl"></div>
+        <!-- The custom clip's in/out marks and the span between them. -->
+        <div id="timeline-clip"></div>
         <input type="range" id="timeline" min="0" value="0" step="1">
+        <div id="timeline-tip" hidden></div>
     </div>
+    <div id="timeline-layers" class="tl-layers"></div>
     <div class="controls-row">
         <button id="btnPlay">▶ Play</button>
         <button id="btnPause">⏸ Pause</button>
@@ -793,6 +908,31 @@
         <button id="btnSkipBack" title="Back 15s">« 15s</button>
         <button id="btnSkipFwd" title="Forward 15s">15s »</button>
         <button id="btnOpenCS2" title="Open the demo in CS2 (no HLAE) - it jumps to this tick by itself, from the followed player's point of view (click a player to follow one first); F8 in game jumps manually">🎮 In CS2</button>
+        <!-- Custom clip: mark in/out on this timeline, follow a player for
+             the POV, save it by name (static/customclips.js). Not closed by
+             an outside click like ⚙ Display - marking means scrubbing the
+             timeline with it open. -->
+        <span class="dd-toggle-wrap">
+            <button id="btnClip" title="Cut your own clip: mark in and out on the timeline, follow a player for the point of view, save it, record it">✂ Clip</button>
+            <div id="clip-popover" class="dd-popover clip-popover" style="display:none">
+                <div class="clip-pop-head">
+                    <span class="ctl-box-label">Custom clip</span>
+                    <button type="button" id="clip-pop-close" title="Close (Esc)">✕</button>
+                </div>
+                <div class="clip-marks">
+                    <button type="button" id="btnMarkIn" title="Start the clip at the current tick (I)">⇤ Mark in</button>
+                    <button type="button" id="btnMarkOut" title="End the clip at the current tick (O)">Mark out ⇥</button>
+                    <button type="button" id="btnMarkClear" title="Clear both marks">Clear</button>
+                </div>
+                <div class="clip-mark-info" id="clip-mark-info"></div>
+                <input type="text" id="clip-name" maxlength="80" placeholder="Name" aria-label="Clip name">
+                <div class="clip-save-row">
+                    <button type="button" id="btnClipSave" disabled>Save</button>
+                    <button type="button" id="btnClipSaveRec" disabled title="Save, then record it in CS2 through HLAE (Settings → Clip Recording)">🎥 Save &amp; record</button>
+                </div>
+                <div class="clip-pop-msg" id="clip-pop-msg"></div>
+            </div>
+        </span>
         <button class="speed-btn" data-speed="0.5">0.5×</button>
         <button class="speed-btn active" data-speed="1">1×</button>
         <button class="speed-btn" data-speed="2">2×</button>
@@ -804,7 +944,7 @@
                     <span class="ctl-box-label">Display</span>
                     <label class="disp-opt"><input type="checkbox" id="opt-util" checked> Utility</label>
                     <label class="disp-opt"><input type="checkbox" id="opt-trails"> Trails</label>
-                    <label class="disp-opt" title="Circles at the real CS2 hearing range: running ~1100u, unsuppressed gunfire ~4000u, suppressed ~900u, grenade detonations ~3500u, plant/defuse ~1100u"><input type="checkbox" id="opt-sound"> Audibility</label>
+                    <label class="disp-opt" title="How far each sound carries, from CS2's own sound files: running 1100u, gunfire 2869u (suppressed 1400u), grenade detonations 2800u, molotov ignition 3000u, bomb plant 4100u, defuse 2000u. With a player locked, rings shrink to what they hear at their height."><input type="checkbox" id="opt-sound"> Audibility</label>
                     <label class="disp-opt" title="Weapons and utility lying on the ground (needs a re-parsed demo - older matches have no drop data)"><input type="checkbox" id="opt-drops" checked> Dropped items</label>
                     <label class="disp-opt" title="Progress ring on whoever is planting or defusing, plus the strip under the clock showing whether a defuse beats the fuse (needs a re-parsed demo)"><input type="checkbox" id="opt-bomb" checked> Plant / defuse</label>
                     <label class="disp-opt" title="Start a round at the buy rather than at the moment it goes live - the freeze is 21s on a pistol round and is where it gets decided"><input type="checkbox" id="opt-freeze"> Freeze time</label>
@@ -856,6 +996,16 @@
     </div>
 </div>
 
+<!-- Saved custom clips for this match. Outside #controls-wrap on purpose:
+     fitview.js budgets the map against everything down to the controls, and
+     a list that grows with every save must not shrink the map. -->
+<section id="my-clips" class="my-clips" style="display:none">
+    <div class="my-clips-title">My clips
+        <span class="my-clips-hint">saved for this match · also on the match page's Highlights tab · click a name to jump there</span>
+    </div>
+    <div id="my-clips-list" class="ow-moment-list"></div>
+</section>
+
 {% endblock %}
 {% block scripts %}
 <script src="{{ url_for('static', filename='chunks.logic.js') }}"></script>
@@ -870,6 +1020,7 @@
 <script src="{{ url_for('static', filename='match2d.js') }}"></script>
 <script src="{{ url_for('static', filename='viewport.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='viewport.js') }}"></script>
+<script src="{{ url_for('static', filename='killfeed.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='killfeed.js') }}"></script>
 <script src="{{ url_for('static', filename='utilfx.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='utilfx.js') }}"></script>
@@ -879,10 +1030,17 @@
 <!-- Plant/defuse progress + "does the defuse beat the fuse?" - pure logic,
      read by viewer.js's player ring and its HUD strip. -->
 <script src="{{ url_for('static', filename='bombaction.logic.js') }}"></script>
+<script src="{{ url_for('static', filename='timeline.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='bombaction.js') }}"></script>
 <script src="{{ url_for('static', filename='grounditems.js') }}"></script>
 <script src="{{ url_for('static', filename='telestration.js') }}"></script>
 <script src="{{ url_for('static', filename='demojump.js') }}"></script>
+<!-- Custom clips: the shared moment row + clip box, and the mark logic. -->
+<script src="{{ url_for('static', filename='momentrow.logic.js') }}"></script>
+<script src="{{ url_for('static', filename='clipbox.js') }}"></script>
+<script src="{{ url_for('static', filename='momentrow.js') }}"></script>
+<script src="{{ url_for('static', filename='clipmark.logic.js') }}"></script>
+<script src="{{ url_for('static', filename='customclips.js') }}"></script>
 <script src="{{ url_for('static', filename='fitview.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='fitview.js') }}"></script>
 <script>
@@ -890,7 +1048,7 @@
     // a page scroll. The CSS applies the result on the wide tiers only.
     // Kept on window.__fitView so viewer.js can force one more measurement
     // right after match data loads (see its /data/ fetch) - the ResizeObserver
-    // above should already catch the hero/round-nav size change on its own,
+    // above should already catch the hero/round-tab size change on its own,
     // this is only a fallback for an environment where that notification
     // doesn't fire.
     window.__fitView = FitView.bind({
@@ -899,7 +1057,6 @@
         canvas: document.getElementById('mapCanvas'),
         last:   document.getElementById('controls-wrap'),
         watch:  [document.getElementById('match-hero'),
-                 document.getElementById('round-nav'),
                  document.getElementById('controls-wrap')],
         // 430 = .map-col's min-width (it would win over a smaller max-width
         // anyway); 756 = the canvas ceiling.

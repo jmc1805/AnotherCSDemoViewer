@@ -1,7 +1,7 @@
 /**
  * query.logic.js - pure query-spec manipulation for the Multi Match Analyser.
  *
- * The spec is the same JSON tree analysis/query.py evaluates:
+ * The spec is the same JSON tree internal/analysis/query evaluates:
  *
  *   { unit, scope: {maps, modes, files, played_from, played_to},
  *     where: {all: [ node, ... ]}, sort, limit }
@@ -442,8 +442,11 @@
         if (!node) return '';
         // "With teammate with Bob" is what the generic path produces; the
         // operator already carries the preposition, so the label is dropped.
-        if (node.f && (node.op === 'has' || node.op === 'nhas'))
-            return (node.op === 'has' ? 'with ' : 'not with ') + node.v;
+        // The preposition is the field's, though: vs_player reads "against".
+        if (node.f && (node.op === 'has' || node.op === 'nhas')) {
+            const prep = node.f === 'vs_player' ? 'against ' : 'with ';
+            return (node.op === 'has' ? '' : 'not ') + prep + node.v;
+        }
         if (Array.isArray(node.all)) return node.all.map(n => describeNode(n, fields)).filter(Boolean).join(' · ');
         if (Array.isArray(node.any)) return '(' + node.any.map(n => describeNode(n, fields)).filter(Boolean).join(' or ') + ')';
         if (node.not) {

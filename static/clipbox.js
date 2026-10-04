@@ -1,7 +1,7 @@
 /**
  * clipbox.js - the framed "In-game clip" box and its open/close state.
  *
- * The recorded CS2 clip (clip_record.py) is shown next to the 2D Instant
+ * The recorded CS2 clip (internal/cliprecord) is shown next to the 2D Instant
  * Replay preview as a matched pair, sized from the --clip-w / --clip-h vars
  * on the media row that holds both. Player Highlights and the match page's
  * Overwatch tab drive the exact same behaviour, so it lives here once instead

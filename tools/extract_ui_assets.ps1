@@ -4,7 +4,7 @@
   PowerShell mirror of tools/extract_ui_assets.sh - keep the two in lockstep.
 
     csgo/pak_01_dir.vpk -> Source2Viewer-CLI -> panorama/images/{...}
-                        -> flatten -> assetindex.py (tint + index) ->
+                        -> flatten -> cmd/assetindex (tint + index) ->
     static/assets/{skillgroups,map_icons,overheadmaps,equipment,deathnotice,premier}/ + manifest.json
 
   Outputs are Valve content (static/assets/ is gitignored) - the directory's
@@ -13,7 +13,7 @@
   Usage:
     extract_ui_assets.ps1 [kinds...] [-List] [-Manifest] [-Help]
       kinds     : any of  skillgroups map_icons overheadmaps equipment deathnotice premier  (default: all)
-      -Manifest : skip extraction, just re-tint + rebuild manifest.json (needs Python)
+      -Manifest : skip extraction, just re-tint + rebuild manifest.json (needs bin\assetindex.exe or Go)
       -List     : list the kinds and their VPK subtrees, then exit
 
   Config (env var wins over the analysis_data file):
@@ -31,7 +31,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root = Split-Path -Parent $Here
-# CS2VIEWER_ASSETS_DIR is paths.ASSETS_DIR, passed by app.py - the frozen
+# CS2VIEWER_ASSETS_DIR is the assets dir (internal/paths), passed by the server - the packaged
 # desktop build keeps assets under the user's data dir, not static\.
 $Out  = if ($env:CS2VIEWER_ASSETS_DIR) { $env:CS2VIEWER_ASSETS_DIR } else { Join-Path $Root 'static\assets' }
 # Scratch goes to TEMP, like the .sh's mktemp - never into the install tree.
@@ -52,7 +52,7 @@ $DeathnoticeFiles = @('blind_kill','icon_headshot','icon_suicide','inairkill','n
 
 # premier: the Premier rating banner. Extracted by exact path - icons/ui is a
 # large grab-bag folder. The game ships one grey banner and wash-colours it per
-# rating tier at runtime; the grey files are copied as-is and assetindex.py
+# rating tier at runtime; the grey files are copied as-is and cmd/assetindex
 # flattens that multiply into the seven tier files the manifest indexes. See
 # that module for the colours and the why.
 $PremierFiles = @('premier_rating_bg_large','premier_rating_bg_large_none')
@@ -80,15 +80,23 @@ function Get-Setting([string]$EnvName, [string]$FileName) {
   return $null
 }
 
-# Tinting the Premier banner and writing manifest.json are assetindex.py's job.
-# The app runs it in-process and sets CS2VIEWER_SKIP_INDEX - an installed app
-# has no python for this script to call. Run by hand, it is called from here.
+# Tinting the Premier banner and writing manifest.json are internal/assets'
+# job. The app runs it in-process and sets CS2VIEWER_SKIP_INDEX - an installed
+# app has no Go toolchain for this script to call. Run by hand from a checkout,
+# it is cmd/assetindex: the built bin\assetindex.exe if there is one, else go run.
 function Invoke-Manifest {
   if ($env:CS2VIEWER_SKIP_INDEX) { Write-Host '==> extraction done; the app tints + indexes'; return }
   Write-Host '==> tinting + rebuilding manifest...'
-  $py = Get-Command python, py, python3 -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-  if (-not $py) { throw "python not found - finish with 'Rebuild index only' on the app's Settings page." }
-  & $py.Source (Join-Path $Root 'assetindex.py') $Out
+  $bin = Join-Path $Root 'bin\assetindex.exe'
+  $go = Get-Command go -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (Test-Path $bin) {
+    & $bin $Out
+  } elseif ($go -and (Test-Path (Join-Path $Root 'go.mod'))) {
+    Push-Location $Root
+    try { & $go.Source run ./cmd/assetindex $Out } finally { Pop-Location }
+  } else {
+    throw "no bin\assetindex.exe and no Go toolchain - run build.bat, or finish with 'Rebuild index only' on the app's Settings page."
+  }
   if ($LASTEXITCODE -ne 0) { throw "indexing failed (exit $LASTEXITCODE)" }
 }
 
@@ -183,7 +191,7 @@ foreach ($kind in $selected) {
     if ($LASTEXITCODE -ne 0) { Write-Warning "extraction returned non-zero for $kind (subtree may be absent in this build)" }
   }
   if ($kind -eq 'premier') {
-    # The grey source art is copied as-is; assetindex.py tints it into the
+    # The grey source art is copied as-is; cmd/assetindex tints it into the
     # seven tier banners and never indexes the grey files themselves.
     $found = 0
     foreach ($n in $PremierFiles) {

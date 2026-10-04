@@ -3,14 +3,17 @@
 **Rewatch your Counter-Strike 2 matches as a 2D replay, and get more out of every match.**
 
 Drop in a `.dem` file and watch any round back on the map. You can scrub, zoom, follow a player and draw on it, with smokes, molotovs and flashes shown at their "real" in-game sizes.
-Each match features automated highlights, a duel matrix, and a statistics page covering classic metrics like KDA, Rating, Multi-kills, and Flash assists. You also get player profiles alongside single- and multi-match analyzers. Finally, an experimental review layer compares aim and game sense against same-ranked players to highlight potential cheating.
-
-**Everything runs on your own computer.**
-Nothing is uploaded, you don't need an account, and it works offline. On Windows and Linux there's a download with everything included; otherwise it needs **Python**. Either way it needs **the map images** from your own copy of
-CS2.
+Each match features automated highlights and statistics page covering classic metrics like KDA, Rating, Multi-kills, and Flash assists. You also get a single- and multi-match analyzers and an experimental review layer compares aim and game sense against same-ranked players to highlight potential cheating.
 
 <p align="center">
-  <img src="media/2DViewer.gif" alt="2D replay viewer" width="70%">
+  <img src="media/viewer_1.gif" alt="2D replay viewer" width="70%">
+</p>
+
+**Everything runs on your own computer.**
+Nothing is uploaded, you don't need an account, and it works offline. On Windows and Linux there's a download with everything included; on any other system you build it yourself with **Go**. Either way it needs **the map images** from your own copy of CS2.
+
+<p align="center">
+  <img src="media/mm_1.gif" alt="2D replay viewer" width="70%">
 </p>
 
 ---
@@ -44,7 +47,7 @@ page. The optional CS2 features turn VAC off for that game session, so read
 [About VAC](#optional-extras) before you use them.
 
 <p align="center">
-  <img src="media/Uploading.gif" alt="Uploading and processing a demo" width="70%">
+  <img src="media/upload_1.gif" alt="Uploading and processing a demo" width="70%">
 </p>
 
 No release for your system? See [Build it yourself](#build-it-yourself--develop).
@@ -58,26 +61,28 @@ No release for your system? See [Build it yourself](#build-it-yourself--develop)
 | **Automatic highlights** | Identifies Clutches, multi-kills and high-impact kills for you to watch. |
 | **Match Analyser** | Stack rounds from several matches on one map and play them together, to see how the same site take plays out each time. Ask questions across all your matches, like *"AWP opening kills on B in rounds we lost"*. Get the answer as a list. |
 | **Player profiles** | Everyone you've played with or against: maps won and lost, weapons, teammates, utility rating and a highlight reel. |
-| **Overwatch review** *(experimental)* | Checks aim, consistency and game sense against players of the same rank, and lists the moments that stand out. *This is very experimental and not fleshed out by any means.* |
+| **Overwatch review** *(experimental)* | Checks aim, consistency and game sense against players of the same rank, and lists the moments that stand out. *This is very experimental and not fleshed out.* |
 | **Open in CS2 / record clips** *(optional)* | Jump from any moment into the real demo in CS2, from that player's view, or record it as an in-game `.mp4`(*Windows-only*). See [Optional extras](#optional-extras). |
 
 ## Map images
 
 The map images belong to Valve, so they can't ship with the app. They come from your own
-CS2 install and go in **`static/assets/overheadmaps/`**, under the names CS2 uses:
+CS2 install and go in the app's **`assets/overheadmaps/`** folder, under the names CS2 uses:
 
 ```
-static/assets/overheadmaps/de_mirage_radar_psd.png
-static/assets/overheadmaps/de_nuke_lower_radar_psd.png   ← lower floor, for the Layer switch
+assets/overheadmaps/de_mirage_radar_psd.png
+assets/overheadmaps/de_nuke_lower_radar_psd.png   ← lower floor, for the Layer switch
 ```
 
-A plain `de_mirage.png` works too. Each file must be **1024×1024**.
+That folder is inside [your data folder](#your-data) for the downloaded app, and
+`static/assets/overheadmaps/` when you run it from source. A plain `de_mirage.png` works too.
+Each file must be **1024×1024**.
 
 - **You have CS2 on this PC:** go to **Settings → UI Asset Extraction → Extract now**. It
   pulls the map images, plus rank, weapon and map icons, straight out of your game files.
   See [Game icons](#optional-extras) for what that needs.
 - **No CS2 on this PC:** go to **Settings → Import Icons Manually** and upload the images,
-  or a zip of a `static/assets` folder from a computer that has the game.
+  or a zip of an `assets` folder from a computer that has the game.
 
 Calibrated maps: **Dust 2, Mirage, Inferno, Anubis, Ancient, Nuke, Vertigo, Overpass,
 Cache, Train.**
@@ -86,32 +91,32 @@ Cache, Train.**
 
 The app works fully without any of these. Each is set up on the **Settings** page, which
 shows what it found and what's missing. Set the **CS2 game directory** there once (there's
-an auto-detect button) and all three share it.
+an auto-detect button, and a Browse… button in the desktop app) and all three share it.
 
 | Extra | What it adds | What it needs |
 |---|---|---|
-| **Game icons** | Real weapon, rank and map icons, plus the map images above | CS2 · [Source2Viewer-CLI](https://github.com/ValveResourceFormat/ValveResourceFormat/releases) (the `cli-…-x64.zip` download) |
+| **Game icons** | Real weapon, rank and map icons, plus the map images above | CS2 · [**Source2Viewer-CLI**](https://github.com/ValveResourceFormat/ValveResourceFormat/releases) (the `cli-…-x64.zip` download) |
 | **Open in CS2** | 🎮 buttons that open the real demo at that moment, from that player's view | CS2 |
 | **Clip recording** | 🎥 records real in-game video of a highlight to `.mp4` | CS2 · [HLAE](https://github.com/advancedfx/advancedfx) · [ffmpeg](https://ffmpeg.org/) |
 
 > **⚠️ About VAC:** "Open in CS2" and clip recording both start the game with `-insecure`,
 > which turns VAC off for that session. **Close CS2 and start it normally before playing an
-> official match.** Watching your own demos this way can't get you banned. Clip recording
-> also uses HLAE, which hooks into the game; "Open in CS2" injects nothing.
+> official match.** Clip recording uses HLAE, which hooks into the game. Using HLAE on a VAC-secured server may result in a **VAC-Ban**.
 
 ## Troubleshooting
 
-- **`python` / `pip` is not recognized.** Python isn't on your PATH. Re-run the installer,
-  choose **Modify**, tick **"Add Python to PATH"**, and then open a *new* terminal. On
-  macOS/Linux, try `python3` / `pip3`.
 - **The Windows app opened in your browser instead of its own window.** The Microsoft Edge
   WebView2 Runtime is missing. The installer normally adds it, and you can also install it
   from Microsoft. Until then the app works the same in the browser; closing the message box
   stops it. The log is at `%LOCALAPPDATA%\CS2Viewer\logs\app.log`.
 - **The map is blank.** The image for that map is missing. See [Map images](#map-images).
-- **Port 8000 is busy.** The app is already running in another window. Close that window,
-  or start this one on another port: `$env:CS2VIEWER_PORT=8001; python serve.py`
-  (PowerShell) or `CS2VIEWER_PORT=8001 python3 serve.py`.
+- **Port 8000 is busy** (running from source with `run.bat` / `run.sh`). The app is already
+  running in another window. Close that window, or start this one on another port:
+  `$env:CS2VIEWER_PORT=8001; bin\server.exe --open` (PowerShell) or
+  `CS2VIEWER_PORT=8001 bin/server --open`. The desktop app uses port 8765 and picks a free
+  one by itself if that is taken.
+- **`bin/server` is not built yet.** Run `build.bat` (Windows) or `./build.sh` first; see
+  [Build it yourself](#build-it-yourself--develop).
 - **Processing a demo fails.** The file is probably corrupt or only half-downloaded, so
   download it again. The Settings page shows whether the demo reader was found.
 - **Something looks broken after an update.** Hard-refresh the page with
@@ -126,62 +131,71 @@ app when you run it from source. To back up, copy that folder. To keep it on ano
 set `CS2VIEWER_DATA_DIR` before starting the app. A processed match takes about 5 MB; the
 original `.dem` files (200–400 MB each) are what fill a disk.
 
-**Nothing leaves your computer.** The app makes no outbound connections; it only serves pages to your own browser.
-
 **Updating:** for the Windows app, run the new installer and your matches are kept. For the
-Linux download, extract the new version; your data stays where it is. From source, unzip the
-new release, then copy your `data` and `static/assets` folders into it.
+Linux download, extract the new version; your data stays where it is. From source, pull the
+new version and run the build again; `data` and `static/assets` are untouched.
+
+> **Coming from an older version?** Earlier releases ran on Python. Matches, settings,
+> labels and recorded clips from those versions are read as they are - nothing needs
+> converting. A checkout whose `data/` predates compressed storage can still be migrated with
+> `python3 tools/compress_data.py` (a one-off developer tool; see its header).
 
 ---
 
 ## Build it yourself / develop
 
-To build from source, you also need **[Go](https://go.dev/dl/) 1.24+** (and Git).
+To build from source you need **[Go](https://go.dev/dl/) 1.24+** and Git. Nothing else:
+the app is Go, and the browser does all the rendering.
 
 ```bash
 git clone <REPOSITORY-URL> && cd <FOLDER>
-./build.sh                      # build.bat on Windows: builds the demo reader into bin/
-python -m venv .venv            # run.bat uses this venv
-.venv/Scripts/activate          # macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-./run.sh                        # run.bat on Windows
+./build.sh                      # build.bat on Windows - builds everything into bin/
+./run.sh                        # run.bat on Windows - starts bin/server and opens your browser
+bin/desktop                     # or: the same app in its own window (bin\desktop.exe)
 ```
 
-**Desktop build** (the Windows installer or the Linux download). It needs a python.org
-Python, because PyInstaller refuses the Microsoft Store one. The Windows installer also needs
-[Inno Setup 6](https://jrsoftware.org/isinfo.php):
+`go run ./cmd/server --open` and `go run ./cmd/desktop` work too, without building first.
+
+**Release build** (the Windows installer or the Linux download), on the system you are
+building for. The Windows installer also needs [Inno Setup 6](https://jrsoftware.org/isinfo.php);
+without it you still get the runnable folder:
 
 ```bash
-python -m venv .desktop-venv
-.desktop-venv/Scripts/pip install -r requirements-desktop.txt   # .desktop-venv/bin/ on Linux
-.desktop-venv/Scripts/python tools/build_desktop.py             # -> dist/
-python desktop.py               # the app window straight from the checkout, no build
-python serve.py --open          # the browser version, opening a tab for you
+go run ./tools/builddesktop               # -> dist/CS2Viewer/ and the installer or .tar.gz
+go run ./tools/builddesktop -no-package   # stop at dist/CS2Viewer/
 ```
 
-**How it fits together.** A Go binary (`cmd/parser`, built on
-[demoinfocs-golang](https://github.com/markus-wa/demoinfocs-golang) v5) turns a `.dem`
-into match JSON plus compact per-tick position chunks. A Flask app (`app.py`, served by
-`serve.py`) does routing and analysis. The browser does all the rendering.
+The build refuses to package anything that looks like Valve content or match data.
+
+**How it fits together.** Everything the app runs is Go. `cmd/parser` (built on
+[demoinfocs-golang](https://github.com/markus-wa/demoinfocs-golang) v5) turns a `.dem` into
+match JSON plus compact per-tick position chunks. `internal/webserver` serves the pages and
+does the analysis; `cmd/server` runs it for a browser tab and `cmd/desktop` in a native
+window. The browser does all the rendering.
 
 ```
-app.py  serve.py  paths.py  maps.py …   Python app (paths.py owns every on-disk location)
-desktop.py  desktop.spec  installer/    the desktop window + its PyInstaller / Inno Setup build
-analysis/                               highlights, moment/query engine, utility rating, Overwatch
-cmd/parser/  cmd/overwatch/             Go demo parser + 2nd-pass extractor
+cmd/server/  cmd/desktop/               the app: browser tab, or its own window (WebView2)
+cmd/parser/  cmd/overwatch/             demo parser + the Overwatch 2nd-pass extractor
+cmd/assetindex/                         tints + indexes extracted icons (tools/extract_ui_assets.*)
+internal/webserver/                     routes, jobs, caching - the server
+internal/analysis/  internal/assets/    highlights, moment/query engine, utility rating, Overwatch;
+internal/cliprecord/  internal/paths/…  icon import/extraction, CS2 launch + clip recording, paths
 static/  templates/                     frontend; static/*.logic.js are pure, unit-tested modules
-tools/  test/                           asset pipeline, map calibration, smoke tests, test suites
-bin/  data/  static/assets/             generated or local-only (gitignored)
+tools/  test/  installer/               release build, asset pipeline, calibration, test tooling
+bin/  data/  dist/  static/assets/      generated or local-only (gitignored)
 ```
 
 **Tests**
 
 ```bash
-node test/run_all.mjs            # all JS + Python suites (--js / --py / name filters)
-go test ./cmd/...                # parser
-python tools/smoke_pages.py      # real browser at 640/950/1920px (needs playwright)
-./tools/linuxtest/linux_test.sh  # whole app on Ubuntu in Docker (--fast skips Go + Chromium)
+go test ./...                    # every Go package - the server, analysis, parser, desktop build
+node test/run_all.mjs            # the frontend logic modules (+ a template/font check)
+python tools/smoke_pages.py      # every page in a real browser, 640px-4K (needs Python + playwright)
+./tools/linuxtest/linux_test.sh  # the whole app on Ubuntu in Docker (--fast skips Chromium)
 ```
+
+Python is only a *developer* tool here - for the browser smoke test, the Linux harness and
+two small maintenance scripts. The app itself contains none.
 
 **Known limitations**
 
@@ -206,6 +220,7 @@ open-source tools that made this possible:
 *   **[demoinfocs-golang](https://github.com/markus-wa/demoinfocs-golang)**: parses demo files (MIT License).
 *   **[Source2Viewer (ValveResourceFormat)](https://github.com/ValveResourceFormat/ValveResourceFormat)**: extracts UI assets from local game files (MIT License).
 *   **[HLAE / advancedfx](https://github.com/advancedfx/advancedfx)**: in-game clip recording (MIT License).
+*   **[go-webview2](https://github.com/jchv/go-webview2)**: the desktop app's window (MIT License).
 *   **[CSGO Demo Manager](https://github.com/akiver/cs-demo-manager/)**: inspection concepts and tool inspiration (MIT License).
 
 ### License

@@ -9,7 +9,7 @@
  * Also covers the Premier banner's rating->tier banding, which is a
  * transcription of the game's GetClampedRating and must agree with
  * MatchHeroLogic.premierTier's chip classes. The multiply that bakes the seven
- * tier files is assetindex.py's, tested by test/assetindex_test.py.
+ * tier files is internal/assets', tested by internal/assets/assetindex_test.go.
  */
 // assets.logic.js is a UMD classic script (loaded via <script src> in the 2D
 // pages), so load it as CJS here - same pattern as test/chunks.logic.test.mjs.

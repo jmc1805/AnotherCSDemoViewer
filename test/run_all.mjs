@@ -1,23 +1,25 @@
 /**
- * run_all.mjs - run the whole test suite, both halves of it.
+ * run_all.mjs - run the frontend and template test files.
  *
- *   node test/run_all.mjs              every JS and Python test
+ *   node test/run_all.mjs              every JS test, plus test/fonts_test.py
  *   node test/run_all.mjs --js         the browser-logic tests only
- *   node test/run_all.mjs --py         the server-side tests only
+ *   node test/run_all.mjs --py         test/fonts_test.py only
  *   node test/run_all.mjs scope maps   only tests whose filename contains one
  *                                      of these substrings
  *
  * The suite is deliberately dependency-free: the `*.logic.test.mjs` files run
- * under plain node and the `*_test.py` files under plain python, with no test
- * framework on either side. That keeps `git clone && node test/run_all.mjs`
- * working, but it also means nothing discovers or reports them as a whole -
- * which is what this file is for. It shells out to one process per file,
- * prints each file's own summary line, and exits non-zero if any file did.
+ * under plain node, and the one `*_test.py` - fonts_test.py, which reads
+ * templates/ and static/ as text - under plain python, with no test framework
+ * on either side. The Python app these used to sit beside was retired; that
+ * file is a developer check on the frontend and needs nothing installed. This
+ * file shells out to one process per test file, prints each file's own summary
+ * line, and exits non-zero if any file did.
  *
- * The Go tests are separate and need a Go toolchain: `go test ./cmd/...`.
+ * The server and every Go package are tested separately: `go test ./...`.
  *
  * Set PYTHON to choose an interpreter (default: `python3`, falling back to
- * `python`, which is what a Windows install without the alias provides).
+ * `python`, which is what a Windows install without the alias provides). With
+ * none found, fonts_test.py is reported as skipped rather than failed.
  */
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';

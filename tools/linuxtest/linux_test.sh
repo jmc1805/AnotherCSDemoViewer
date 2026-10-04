@@ -10,12 +10,11 @@
 # read-only too, because a clone alone does not carry them.
 #
 # Options:
-#   --fast          skip Playwright/Chromium and Go (much quicker image build,
-#                   loses the real-browser smoke and the parser build/test)
-#   --no-browser    skip Playwright/Chromium only
-#   --no-go         skip the Go toolchain only
+#   --fast          skip Playwright/Chromium (much quicker image build, loses
+#                   the real-browser smoke)
+#   --no-browser    the same as --fast
 #   --no-cs2        do not mount the CS2 install (asset extraction will SKIP)
-#   --with-demo F   mount demo F and parse it end-to-end (needs Go)
+#   --with-demo F   mount demo F and parse it end-to-end
 #   --rebuild       force a full image rebuild (--no-cache)
 #   --shell         drop into a shell in the container instead of testing
 #
@@ -26,7 +25,6 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 IMAGE=cs2viewer-linuxtest
 
-WITH_GO=1
 WITH_BROWSER=1
 USE_CS2=1
 DEMO=''
@@ -35,13 +33,17 @@ SHELL_MODE=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --fast)       WITH_GO=0; WITH_BROWSER=0; shift ;;
+    --fast)       WITH_BROWSER=0; shift ;;
     --no-browser) WITH_BROWSER=0; shift ;;
-    --no-go)      WITH_GO=0; shift ;;
+    --no-go)      echo "error: --no-go was removed - the app IS the Go server now" >&2; exit 2 ;;
     --no-cs2)     USE_CS2=0; shift ;;
     --with-demo)  DEMO="${2:-}"; shift 2 ;;
     --rebuild)    REBUILD=1; shift ;;
     --shell)      SHELL_MODE=1; shift ;;
+    --server)     # The Go server is the only server now; kept so an old command line
+                  # still runs. Anything but "go" was the retired Python app.
+                  [ "${2:-}" = "go" ] || { echo "error: --server ${2:-} - the Python server was retired; the Go server is always used" >&2; exit 2; }
+                  shift 2 ;;
     -h|--help)    sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -68,12 +70,12 @@ DATA_DIR="${CS2VIEWER_DATA_DIR:-$ROOT/data}"
 [ -d "$ROOT/static/assets/overheadmaps" ] || echo "warning: $ROOT/static/assets/overheadmaps is missing - the 2D viewer cannot draw without radar PNGs" >&2
 
 # ── build ────────────────────────────────────────────────────────────────────
-echo "==> building $IMAGE (WITH_GO=$WITH_GO WITH_BROWSER=$WITH_BROWSER)"
-BUILD_ARGS=(--build-arg "WITH_GO=$WITH_GO" --build-arg "WITH_BROWSER=$WITH_BROWSER")
+echo "==> building $IMAGE (WITH_BROWSER=$WITH_BROWSER)"
+BUILD_ARGS=(--build-arg "WITH_BROWSER=$WITH_BROWSER")
 [ "$REBUILD" = "1" ] && BUILD_ARGS+=(--no-cache)
-# requirements.txt is the only thing COPYed, so the repo root is the context.
+# Nothing is COPYed (the repo is mounted), so this directory is the context.
 MSYS_NO_PATHCONV=1 docker build "${BUILD_ARGS[@]}" \
-  -f "$(hostpath "$HERE/Dockerfile")" -t "$IMAGE" "$(hostpath "$ROOT")"
+  -f "$(hostpath "$HERE/Dockerfile")" -t "$IMAGE" "$(hostpath "$HERE")"
 
 # ── mounts ───────────────────────────────────────────────────────────────────
 MOUNTS=(-v "$(hostpath "$ROOT"):/src:ro"

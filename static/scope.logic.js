@@ -7,7 +7,7 @@
  * called the scope.
  *
  * Scope has exactly one owner. `spec.scope` - already in the URL, already
- * understood by analysis/query.py's `_scope_ok()` - is the single source of
+ * understood by internal/analysis/query's `scopeOk()` - is the single source of
  * truth; the header bar renders *from* it and writes back *through* it, and
  * the round rail filters on the same derived value. That single ownership is
  * the point of the module: the page offers a wider match list than the query
@@ -37,7 +37,7 @@
  * when the scope is empty and everything else is default, so a deliberately
  * widened page would come back from a reload snapped to its entry scope, with
  * nothing in the URL to say otherwise. `kind` is what makes the widest option
- * representable. It rides along safely because `_scope_ok` (analysis/query.py)
+ * representable. It rides along safely because `scopeOk` (internal/analysis/query)
  * reads only the keys it knows and ignores the rest - there is a test pinning
  * that.
  *

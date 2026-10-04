@@ -13,6 +13,11 @@ The .overwatch.json caches, analysis_data/, demo_map.json and demos/ are
 untouched (small / mutable / originals).
 
 Usage:  python3 tools/compress_data.py [--dry-run] [--keep-json-chunks]
+
+A standalone developer tool (needs Python 3 and the `brotli` package). It used
+to import the Python app's jsonio.py and paths.py; those were retired with the
+Python app, so the three helpers and the data-dir rule it needs are inlined
+below and must stay in step with internal/jsonio and internal/paths.
 """
 
 import argparse
@@ -20,9 +25,38 @@ import json
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import jsonio   # noqa: E402
-import paths    # noqa: E402
+import brotli
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# internal/paths: CS2VIEWER_DATA_DIR, else <checkout>/data. (A packaged install
+# keeps its data in %LOCALAPPDATA%\CS2Viewer or $XDG_DATA_HOME/cs2viewer - point
+# CS2VIEWER_DATA_DIR there to migrate one.)
+DATA_DIR = os.environ.get('CS2VIEWER_DATA_DIR') or os.path.join(ROOT, 'data')
+PROCESSED_DIR = os.path.join(DATA_DIR, 'processed_matches')
+CHUNKS_DIR = os.path.join(DATA_DIR, 'chunks')
+OVERWATCH_RAW_DIR = os.path.join(DATA_DIR, 'overwatch_raw')
+
+# internal/jsonio: write-once artifacts compress at quality 9 - within a few
+# percent of 11 at a fraction of the time on 20-30 MB inputs.
+BR_QUALITY = 9
+
+
+def load_json(path):
+    """Load a logical .json path - the plain file, else its .br twin."""
+    real = path if os.path.isfile(path) else path + '.br'
+    with open(real, 'rb') as f:
+        data = f.read()
+    if real.endswith('.br'):
+        data = brotli.decompress(data)
+    return json.loads(data)
+
+
+def atomic_write(payload, path):
+    tmp = path + '.tmp'
+    with open(tmp, 'wb') as f:
+        f.write(payload)
+    os.replace(tmp, path)
 
 
 def human(n):
@@ -35,7 +69,6 @@ def human(n):
 def compress_tree(folder, label, dry_run, skip=lambda f: False):
     """Compress every *.json in folder to *.json.br with round-trip verify.
     Returns (saved_bytes, count)."""
-    import brotli
     saved = count = 0
     if not os.path.isdir(folder):
         return saved, count
@@ -60,12 +93,12 @@ def compress_tree(folder, label, dry_run, skip=lambda f: False):
             continue
         with open(src, 'rb') as f:
             original = f.read()
-        payload = brotli.compress(original, quality=jsonio.BR_QUALITY)
+        payload = brotli.compress(original, quality=BR_QUALITY)
         # Round-trip verify BEFORE deleting the original.
         if brotli.decompress(payload) != original:
             print(f'  ERROR {label}/{fname}: round-trip mismatch - kept plain', file=sys.stderr)
             continue
-        jsonio._atomic_write(payload, dst)
+        atomic_write(payload, dst)
         os.unlink(src)
         saved += size - len(payload)
         count += 1
@@ -77,7 +110,7 @@ def delete_json_chunks(dry_run):
     """Delete legacy JSON tick chunks for every match with full v2 coverage."""
     saved = 0
     kept_matches = []
-    for fname in sorted(os.listdir(paths.PROCESSED_DIR)):
+    for fname in sorted(os.listdir(PROCESSED_DIR)):
         stem = None
         if fname.endswith('.json.br'):
             stem = fname[:-len('.json.br')]
@@ -86,7 +119,7 @@ def delete_json_chunks(dry_run):
         if not stem or stem.endswith('.overwatch'):
             continue
 
-        chunks_dir = os.path.join(paths.CHUNKS_DIR, stem)
+        chunks_dir = os.path.join(CHUNKS_DIR, stem)
         json_chunks = ([f for f in os.listdir(chunks_dir)
                         if f.startswith('ticks_chunk_') and f.endswith('.json')]
                        if os.path.isdir(chunks_dir) else [])
@@ -94,7 +127,7 @@ def delete_json_chunks(dry_run):
             continue
 
         try:
-            master = jsonio.load(os.path.join(paths.PROCESSED_DIR, f'{stem}.json'))
+            master = load_json(os.path.join(PROCESSED_DIR, f'{stem}.json'))
         except Exception as e:
             print(f'  {stem}: cannot read master JSON ({e}) - JSON chunks KEPT', file=sys.stderr)
             kept_matches.append(stem)
@@ -130,16 +163,16 @@ def main():
     args = ap.parse_args()
 
     total = 0
-    print(f'Data dir: {paths.DATA_DIR}{"  (DRY RUN)" if args.dry_run else ""}\n')
+    print(f'Data dir: {DATA_DIR}{"  (DRY RUN)" if args.dry_run else ""}\n')
 
     print('1) processed_matches → .json.br')
-    s, n = compress_tree(paths.PROCESSED_DIR, 'processed_matches', args.dry_run,
+    s, n = compress_tree(PROCESSED_DIR, 'processed_matches', args.dry_run,
                          skip=lambda f: f.endswith('.overwatch.json'))
     total += s
     print(f'   {n} file(s), saved {human(s)}\n')
 
     print('2) overwatch_raw → .json.br')
-    s, n = compress_tree(paths.OVERWATCH_RAW_DIR, 'overwatch_raw', args.dry_run)
+    s, n = compress_tree(OVERWATCH_RAW_DIR, 'overwatch_raw', args.dry_run)
     total += s
     print(f'   {n} file(s), saved {human(s)}\n')
 

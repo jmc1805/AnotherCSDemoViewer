@@ -1,7 +1,7 @@
 """smoke_pages.py - load every page in a real browser and fail on JS errors.
 
-The unit suites cover the pure logic modules under node, and Flask's test
-client covers the routes, but neither loads a page the way a browser does. The
+The unit suites cover the pure logic modules under node, and the Go tests
+cover the routes, but neither loads a page the way a browser does. The
 classic <script> modules here depend on each other by load order (FmtLogic,
 MapsLogic and Match2DLogic are read by the modules that come after them), and a
 missing or misordered tag is invisible to both other suites: the server still
@@ -9,24 +9,28 @@ returns 200 and the tests still pass, while the page throws on load.
 
 Run:  python tools/smoke_pages.py [--headed] [--shot-dir DIR]
 
-Needs playwright (`pip install playwright && playwright install chromium`) and
-a corpus to point at - set CS2VIEWER_DATA_DIR as usual. Starts its own server
-on a free port, so nothing needs to be running first.
+Builds cmd/server with the Go toolchain and starts it on a free port, so
+nothing needs to be running first. This is a developer tool - the app itself
+has no Python in it; this script needs Python only to drive Playwright.
+
+Needs Go, playwright (`pip install playwright && playwright install chromium`)
+and a corpus to point at - set CS2VIEWER_DATA_DIR as usual (an empty data dir
+still checks every page that needs no match).
 
 Exits non-zero, naming the page and the error, if any page logs a console error
 or throws. Optionally writes a screenshot per page at two widths, which is how
 the layout is checked at half-screen.
 """
 import argparse
+import json
 import os
 import socket
+import subprocess
+import tempfile
 import sys
-import threading
 import time
 import urllib.error
 import urllib.request
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Widths the layout is expected to hold at: a QUARTER-screen window, a
 # half-screen one, and full HD. 640px is the one that earns its place - every
@@ -121,20 +125,28 @@ def main():
     args = ap.parse_args()
 
     from playwright.sync_api import sync_playwright
-    import app as flask_app
-
-    matches = flask_app._list_match_files()
-    first = matches[0] if matches else None
-    print(f'corpus: {len(matches)} match(es)' + (f', using {first}' if first else ''))
 
     port = free_port()
     base = f'http://127.0.0.1:{port}'
-    threading.Thread(
-        target=lambda: flask_app.app.run(port=port, threaded=True, use_reloader=False),
-        daemon=True).start()
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    exe = os.path.join(tempfile.mkdtemp(prefix='smoke_go_'), 'server.exe' if os.name == 'nt' else 'server')
+    subprocess.run(['go', 'build', '-o', exe, './cmd/server'], cwd=root, check=True)
+    server = subprocess.Popen([exe, '--root', root], cwd=root,
+                              env=dict(os.environ, CS2VIEWER_PORT=str(port)))
+    try:
+        return run_pages(args, base, sync_playwright)
+    finally:
+        server.kill()
+
+
+def run_pages(args, base, sync_playwright):
     if not wait_for(base + '/'):
         print('server did not come up', file=sys.stderr)
         return 1
+    with urllib.request.urlopen(base + '/matches/summary', timeout=300) as resp:
+        matches = sorted(m['file'] for m in json.load(resp)['matches'])
+    first = matches[0] if matches else None
+    print(f'corpus: {len(matches)} match(es)' + (f', using {first}' if first else ''))
 
     if args.shot_dir:
         os.makedirs(args.shot_dir, exist_ok=True)

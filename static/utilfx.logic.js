@@ -1,9 +1,10 @@
 /**
  * utilfx.logic.js - pure math behind the game-faithful utility rendering
- * (volumetric smokes that HE grenades carve, fire that spreads over time,
- * molotov-vs-incendiary sizing). No DOM, no canvas: unit-testable under node
- * (test/utilfx.logic.test.mjs). The canvas glue lives in static/utilfx.js;
- * consumers are viewer.js and multi.js.
+ * (smokes that flood the map the way the game's voxel fill does, holes HE
+ * and bullets cut through them, fire a smoke puts out, fire that spreads over
+ * time, molotov-vs-incendiary sizing). No DOM, no canvas: unit-testable under
+ * node (test/utilfx.logic.test.mjs). The canvas glue lives in
+ * static/utilfx.js; consumers are viewer.js, multi.js and instantreplay.js.
  *
  * All radii here are WORLD UNITS - callers convert to base px with
  * worldUnits / mapConfig.scale (the per-map calibration in MAP_LIBRARY).
@@ -24,12 +25,10 @@
     'use strict';
 
     // ── Real-game sizes (world units) ────────────────────────────────────────
-    const SMOKE_RADIUS      = 144;  // CS2 volumetric smoke sphere
     const MOLOTOV_RADIUS    = 140;  // T molotov fire footprint (larger)
     const INCENDIARY_RADIUS = 110;  // CT incendiary burns a smaller area
-    const HE_HOLE_RADIUS    = 100;  // hole an HE carves through a smoke
+    const HE_HOLE_RADIUS    = 100;  // hole an HE carves through a smoke (unmeasured)
     const FIRE_SPREAD_TICKS = 128;  // ~2 s: fire grows from impact to full size
-    const SMOKE_BLOOM_TICKS = 64;   // ~1 s: smoke blooms to full volume
     const HOLE_REGROW_TICKS = 160;  // ~2.5 s: carved smoke refills
     const HOLE_PUNCH_TICKS  = 6;    // carve opens near-instantly
 
@@ -96,11 +95,6 @@
         return weapon === 'Incendiary' ? INCENDIARY_RADIUS : MOLOTOV_RADIUS;
     }
 
-    // Smoke bloom: fraction of full volume at `age` ticks.
-    function smokeBloom(age, bloomTicks) {
-        return easeOut(age / (bloomTicks || SMOKE_BLOOM_TICKS));
-    }
-
     // ── Molotov vs incendiary classification ────────────────────────────────
     // Prefer the parser's additive `weapon` field (new parses). Otherwise
     // correlate: reduce the huge per-frame `grenades` trajectory stream to
@@ -144,59 +138,310 @@
         });
     }
 
-    // ── HE-carved smoke holes ────────────────────────────────────────────────
-    // CS2 smokes are volumetric: an HE detonating inside one blasts a
-    // temporary hole that then refills. Given one smoke, the HE detonation
-    // list and the current tick, return the active holes as
-    // [{x, y, r, strength}] where strength 1 = fully carved, 0 = refilled.
-    // `heList` entries need {tick, X, Y}; `tickOf` lets multi.js pass
-    // round-relative tick accessors.
-    function smokeHoles(smoke, heList, tick, opts) {
+    // ── Smoke volume: the footprint ─────────────────────────────────────────
+    // A CS2 smoke is a flood fill over a 16-unit voxel grid, not a sphere:
+    // it pours down corridors and stops at walls. New parses carry the game's
+    // own voxel stream, decoded by cmd/parser/smokevoxels.go into `voxels` -
+    // flat quads [dx, dy, dist, arrive] per grid column (see that file for
+    // how the format was established). Old parses get the same model run over
+    // the radar's walkable pixels instead. Both produce the same cell list, so
+    // everything downstream is one code path.
+    const VOXEL_SIZE = 16;           // world units per voxel (measured, smokevoxels.go)
+    // Median columns an 18 s smoke covers, and the fill's reach from its
+    // detonation: 321 of 92 decoded smokes (p10 231, p90 418), reaching the
+    // 16-voxel edge of the game's own 32^3 grid. Fallback budget only.
+    const FALLBACK_COLUMNS = 321;
+    const FALLBACK_REACH = 16;
+    // Median ticks after detonation at which a column at fill distance d
+    // arrived, over the same 92 smokes (index = d). The bloom is ~1 s to d=7,
+    // then the edge keeps creeping outward for most of the smoke's life.
+    const ARRIVE_BY_DIST = [0, 0, 0, 0, 0, 8, 22, 22, 57, 66, 127, 178, 232, 267, 323, 385, 470];
+    const CELL_FADE_TICKS = 16;      // a column fades in rather than popping
+
+    // Cells from the parser's decoded voxel stream. World column centres:
+    // voxel k spans [det + (k-16)*16, det + (k-15)*16).
+    function cellsFromVoxels(smoke) {
+        const v = smoke.voxels, out = [];
+        for (let i = 0; i + 3 < v.length; i += 4) {
+            out.push({
+                dx: v[i], dy: v[i + 1],
+                x: smoke.X + (v[i] + 0.5) * VOXEL_SIZE,
+                y: smoke.Y + (v[i + 1] + 0.5) * VOXEL_SIZE,
+                dist: v[i + 2], arrive: v[i + 3],
+            });
+        }
+        return out;
+    }
+
+    // Fallback: a 4-connected flood fill from the detonation over whatever
+    // `walkable(wx, wy)` says is floor, filling nearest-first until the
+    // measured column budget is spent. Geodesic by construction - the fill
+    // goes round a wall, never through it - and a corridor gets a long thin
+    // smoke where an open room gets a round one, which is what the budget
+    // does in the game. With no walkable function the result is a disc.
+    function cellsFromFlood(smoke, walkable, opts) {
         const o = opts || {};
-        const smokeR = o.smokeRadius || SMOKE_RADIUS;
+        const budget = o.columns || FALLBACK_COLUMNS;
+        const reach = o.reach || FALLBACK_REACH;
+        const ok = (dx, dy) => {
+            if (dx * dx + dy * dy > reach * reach) return false;
+            if (!walkable) return true;
+            return walkable(smoke.X + (dx + 0.5) * VOXEL_SIZE, smoke.Y + (dy + 0.5) * VOXEL_SIZE);
+        };
+        // Nearest-first by distance along the floor. 8-connected with a √2
+        // diagonal: a 4-connected fill spent against a budget grows by
+        // Manhattan distance and comes out a diamond. A diagonal step needs
+        // both of its orthogonal neighbours open, so it cannot cut a corner.
+        const okMemo = new Map();
+        const open = (dx, dy) => {
+            const k = dx + ',' + dy;
+            if (!okMemo.has(k)) okMemo.set(k, ok(dx, dy));
+            return okMemo.get(k);
+        };
+        const best = new Map([['0,0', 0]]);
+        const done = new Set();
+        const heap = new MinHeap();
+        heap.push(0, [0, 0]);
+        const out = [];
+        // The detonation column is always filled: a smoke on a radar pixel the
+        // image paints as solid (an overhang, a doorway) still exists.
+        while (heap.size && out.length < budget) {
+            const [d, [dx, dy]] = heap.pop();
+            const key = dx + ',' + dy;
+            if (done.has(key)) continue;
+            done.add(key);
+            const di = Math.round(d);
+            out.push({
+                dx, dy,
+                x: smoke.X + (dx + 0.5) * VOXEL_SIZE,
+                y: smoke.Y + (dy + 0.5) * VOXEL_SIZE,
+                dist: di, arrive: ARRIVE_BY_DIST[Math.min(di, ARRIVE_BY_DIST.length - 1)],
+            });
+            for (const [sx, sy] of NEIGHBOURS_8) {
+                const nx = dx + sx, ny = dy + sy;
+                if (!open(nx, ny)) continue;
+                if (sx && sy && !(open(dx + sx, dy) && open(dx, dy + sy))) continue;
+                const nd = d + (sx && sy ? Math.SQRT2 : 1);
+                const nk = nx + ',' + ny;
+                if (done.has(nk) || (best.has(nk) && best.get(nk) <= nd)) continue;
+                best.set(nk, nd);
+                heap.push(nd, [nx, ny]);
+            }
+        }
+        return out;
+    }
+
+    const NEIGHBOURS_8 = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+
+    // Minimal binary min-heap of [priority, value] pairs.
+    function MinHeap() { this.a = []; }
+    Object.defineProperty(MinHeap.prototype, 'size', { get() { return this.a.length; } });
+    MinHeap.prototype.push = function (p, v) {
+        const a = this.a; a.push([p, v]);
+        let i = a.length - 1;
+        while (i > 0) {
+            const up = (i - 1) >> 1;
+            if (a[up][0] <= a[i][0]) break;
+            [a[up], a[i]] = [a[i], a[up]]; i = up;
+        }
+    };
+    MinHeap.prototype.pop = function () {
+        const a = this.a, top = a[0], last = a.pop();
+        if (a.length) {
+            a[0] = last;
+            let i = 0;
+            for (;;) {
+                const l = 2 * i + 1, r = l + 1;
+                let m = i;
+                if (l < a.length && a[l][0] < a[m][0]) m = l;
+                if (r < a.length && a[r][0] < a[m][0]) m = r;
+                if (m === i) break;
+                [a[m], a[i]] = [a[i], a[m]]; i = m;
+            }
+        }
+        return top;
+    };
+
+    // The footprint of one smoke: decoded voxels when the parse has them,
+    // else the flood fallback. Returned as {cells, byKey, source} where byKey
+    // maps "dx,dy" to a cell for point lookups (smokeCovers).
+    function smokeFootprint(smoke, walkable, opts) {
+        const fromVoxels = Array.isArray(smoke.voxels) && smoke.voxels.length >= 4;
+        const cells = fromVoxels ? cellsFromVoxels(smoke) : cellsFromFlood(smoke, walkable, opts);
+        const byKey = new Map();
+        for (const c of cells) byKey.set(c.dx + ',' + c.dy, c);
+        return { cells, byKey, source: fromVoxels ? 'voxels' : (walkable ? 'radar' : 'disc') };
+    }
+
+    // How present one column is `age` ticks after the smoke popped: 0 before
+    // it arrives, easing to 1 over CELL_FADE_TICKS.
+    function cellPresence(cell, age) {
+        return Math.max(0, Math.min(1, (age - cell.arrive) / CELL_FADE_TICKS));
+    }
+
+    // Is world (wx, wy) inside this footprint's smoke at `age`? Presence of
+    // the column it falls in (0 outside the footprint).
+    function smokeCovers(smoke, footprint, wx, wy, age) {
+        const dx = Math.floor((wx - smoke.X) / VOXEL_SIZE);
+        const dy = Math.floor((wy - smoke.Y) / VOXEL_SIZE);
+        const c = footprint.byKey.get(dx + ',' + dy);
+        return c ? cellPresence(c, age) : 0;
+    }
+
+    // ── Smoke volume: what clears it ─────────────────────────────────────────
+    // HE: the existing punch timing, but the hole REFILLS FROM ITS EDGE - the
+    // radius shrinks back to nothing - rather than the whole hole fading
+    // uniformly, which is how the game's smoke flows back in. Returns circles
+    // {x, y, r} in world units at `tick`.
+    function heHoles(smoke, heList, tick, opts) {
+        const o = opts || {};
         const holeR = o.holeRadius || HE_HOLE_RADIUS;
         const regrow = o.regrowTicks || HOLE_REGROW_TICKS;
         const punch = o.punchTicks || HOLE_PUNCH_TICKS;
+        const reach = (o.reach || FALLBACK_REACH) * VOXEL_SIZE;
         const tickOf = o.tickOf || (h => h.tick);
-        const startOf = o.startOf || (s => s.start_tick);
-        const endOf = o.endOf || (s => s.end_tick);
-        const holes = [];
+        const out = [];
         for (const he of heList || []) {
-            const ht = tickOf(he);
-            const age = tick - ht;
+            const ht = tickOf(he), age = tick - ht;
             if (age < 0 || age > regrow) continue;
-            // only detonations while the smoke is up, inside its volume
-            if (ht < startOf(smoke) || ht > endOf(smoke)) continue;
-            const d = Math.hypot(he.X - smoke.X, he.Y - smoke.Y);
-            if (d > smokeR + holeR * 0.5) continue;
-            const open = Math.min(1, age / punch);            // fast punch-in
-            const refill = 1 - easeOut((age - punch) / (regrow - punch));
-            const strength = open * Math.max(0, Math.min(1, refill));
-            if (strength > 0.02) holes.push({ x: he.X, y: he.Y, r: holeR, strength });
+            if (ht < smoke.start || ht > smoke.end) continue;
+            if (Math.hypot(he.X - smoke.X, he.Y - smoke.Y) > reach + holeR) continue;
+            const open = Math.min(1, age / punch);
+            const refill = easeOut(Math.max(0, age - punch) / (regrow - punch));
+            const r = holeR * open * (1 - refill);
+            if (r > 1) out.push({ kind: 'circle', x: he.X, y: he.Y, r });
         }
-        return holes;
+        return out;
     }
 
-    // Per-blob carve factor: how much a smoke blob at world (bx,by) shrinks
-    // given the active holes. 1 = untouched, 0 = fully carved away.
-    function blobCarve(bx, by, holes) {
+    // Bullets cut thin tunnels through a smoke. PROVISIONAL, NOT MEASURED:
+    // no Valve file states how long a tunnel stays open or how wide it is,
+    // and a clip recorded in CS2 is how these two should be pinned down
+    // (the way the plant/defuse durations were). Until then they are
+    // labelled guesses, not transcriptions.
+    const TUNNEL_TICKS = 40;         // unmeasured
+    const TUNNEL_WIDTH = 12;         // world units, unmeasured
+    // Height of the smoke volume above its detonation point, for the pitch
+    // test: the decoded fills occupy z 16..27 of the 32-voxel grid, i.e.
+    // ~0-190u above the floor the grenade landed on.
+    const SMOKE_HEIGHT = 12 * VOXEL_SIZE;
+
+    // Tunnels through one smoke at `tick`: each recent shot is a ray from the
+    // shooter's eye along yaw, kept only if its height (from pitch; Source
+    // pitch is positive looking DOWN) is inside the smoke's vertical band
+    // where it crosses the smoke. The ray runs from the eye to just past the
+    // smoke's far edge - the demo does not record where a bullet stopped, so
+    // the smoke is the only thing it is allowed to cut. Capsules
+    // {x1, y1, x2, y2, r} in world units, shrinking closed as they age.
+    function bulletTunnels(smoke, shots, tick, opts) {
+        const o = opts || {};
+        const life = o.tunnelTicks || TUNNEL_TICKS;
+        const reach = (o.reach || FALLBACK_REACH) * VOXEL_SIZE;
+        const tickOf = o.tickOf || (s => s.tick);
+        const out = [];
+        for (const s of shots || []) {
+            const age = tick - tickOf(s);
+            if (age < 0 || age > life) continue;
+            if (s.eye_x == null || s.yaw == null) continue;
+            const yaw = s.yaw * Math.PI / 180;
+            const dirx = Math.cos(yaw), diry = Math.sin(yaw);
+            // closest approach of the ray to the smoke centre
+            const ox = smoke.X - s.eye_x, oy = smoke.Y - s.eye_y;
+            const along = ox * dirx + oy * diry;
+            if (along < 0) continue;                              // behind the shooter
+            if (Math.abs(ox * diry - oy * dirx) > reach) continue; // misses sideways
+            if (s.pitch != null && s.eye_z != null && smoke.Z != null) {
+                const z = s.eye_z - Math.tan(s.pitch * Math.PI / 180) * along;
+                if (z < smoke.Z - VOXEL_SIZE || z > smoke.Z + SMOKE_HEIGHT) continue;
+            }
+            const far = along + reach;
+            const r = (TUNNEL_WIDTH / 2) * (1 - easeOut(age / life));
+            if (r <= 0.5) continue;
+            out.push({ kind: 'capsule', x1: s.eye_x, y1: s.eye_y,
+                       x2: s.eye_x + dirx * far, y2: s.eye_y + diry * far, r });
+        }
+        return out;
+    }
+
+    // Distance from (px,py) to segment (x1,y1)-(x2,y2).
+    function segDist(px, py, x1, y1, x2, y2) {
+        const vx = x2 - x1, vy = y2 - y1;
+        const len2 = vx * vx + vy * vy;
+        const t = len2 ? Math.max(0, Math.min(1, ((px - x1) * vx + (py - y1) * vy) / len2)) : 0;
+        return Math.hypot(px - (x1 + vx * t), py - (y1 + vy * t));
+    }
+
+    // 1 = untouched, 0 = fully cleared, for a world point against holes of
+    // either kind. Soft over the outer third so a hole has a feathered rim.
+    function carveAt(x, y, holes) {
         let f = 1;
         for (const h of holes || []) {
-            const d = Math.hypot(bx - h.x, by - h.y);
-            if (d < h.r) {
-                const local = 1 - (d / h.r);                  // 1 at hole center
-                f = Math.min(f, 1 - h.strength * easeOut(local * 1.6));
+            const d = h.kind === 'capsule'
+                ? segDist(x, y, h.x1, h.y1, h.x2, h.y2)
+                : Math.hypot(x - h.x, y - h.y);
+            if (d >= h.r) continue;
+            f = Math.min(f, Math.max(0, (d / h.r - 0.66) / 0.34));
+        }
+        return f;
+    }
+
+    // ── Fire meets smoke ─────────────────────────────────────────────────────
+    const STEAM_TICKS = 32;          // a put-out cell's steam puff, 0.5 s
+
+    // One inferno's cells at `tick`: {burning, out} where `out` are cells that
+    // went out within STEAM_TICKS and were covered by a smoke at the time -
+    // the ones to draw steam on. New parses carry each cell's `end`; on old
+    // parses a cell counts as out once a smoke has bloomed over it.
+    // `coveredAt(wx, wy, t)` answers "was a smoke here at t" (presence 0..1).
+    function fireCellsAt(inf, tick, coveredAt, opts) {
+        const o = opts || {};
+        const tickOf = o.tickOf || (c => c.tick);
+        const endOf = o.endOf || (c => c.end);
+        const burning = [], out = [];
+        for (const c of inf.cells || []) {
+            if (tickOf(c) > tick) break;                 // ignition-ordered
+            let end = endOf(c);
+            if (end == null && coveredAt && coveredAt(c.X, c.Y, tick) >= 0.5) {
+                // derived: the first moment a smoke covered it. Only the steam
+                // window needs the exact tick; anything older is just "out".
+                end = tick - STEAM_TICKS - 1;
+                for (let t = tick; t >= tick - STEAM_TICKS && t >= tickOf(c); t -= 4) {
+                    if (coveredAt(c.X, c.Y, t) < 0.5) break;
+                    end = t;
+                }
+            }
+            if (end == null || end > tick) { burning.push(c); continue; }
+            const age = tick - end;
+            // The voxel stream reports a column a few ticks after the game put
+            // the fire under it out, so coverage is read a fade-length later.
+            if (age < STEAM_TICKS && coveredAt && coveredAt(c.X, c.Y, end + CELL_FADE_TICKS) > 0) {
+                out.push({ X: c.X, Y: c.Y, age });
             }
         }
-        return Math.max(0, f);
+        return { burning, out };
+    }
+
+    const FIZZLE_TICKS = 48;         // a fizzled molotov's puff, 0.75 s
+
+    // A molotov destroyed without igniting (parser `fizzles[]`): 'steam' when
+    // it died inside a smoke - CS2 puts it out - else 'burst' (mid-air).
+    function fizzleAt(f, tick, coveredAt, opts) {
+        const tickOf = (opts && opts.tickOf) || (z => z.tick);
+        const age = tick - tickOf(f);
+        if (age < 0 || age > FIZZLE_TICKS) return null;
+        const inSmoke = coveredAt ? coveredAt(f.X, f.Y, tickOf(f)) > 0 : false;
+        return { kind: inSmoke ? 'steam' : 'burst', t: age / FIZZLE_TICKS };
     }
 
     return {
-        SMOKE_RADIUS, MOLOTOV_RADIUS, INCENDIARY_RADIUS, HE_HOLE_RADIUS,
-        FIRE_SPREAD_TICKS, SMOKE_BLOOM_TICKS, HOLE_REGROW_TICKS,
+        MOLOTOV_RADIUS, INCENDIARY_RADIUS, HE_HOLE_RADIUS,
+        FIRE_SPREAD_TICKS, HOLE_REGROW_TICKS, HOLE_PUNCH_TICKS,
         FIRE_LIFETIME_TICKS, SMOKE_LIFETIME_TICKS, clampEnd,
         rng, blobLayout, easeOut,
-        fireSpreadRadius, infernoMaxRadius, smokeBloom,
-        classifyInfernos, smokeHoles, blobCarve,
+        fireSpreadRadius, infernoMaxRadius, classifyInfernos,
+        VOXEL_SIZE, FALLBACK_COLUMNS, FALLBACK_REACH, ARRIVE_BY_DIST, CELL_FADE_TICKS,
+        TUNNEL_TICKS, TUNNEL_WIDTH, SMOKE_HEIGHT, STEAM_TICKS, FIZZLE_TICKS,
+        cellsFromVoxels, cellsFromFlood, smokeFootprint, cellPresence, smokeCovers,
+        heHoles, bulletTunnels, carveAt, fireCellsAt, fizzleAt,
     };
 }));

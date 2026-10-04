@@ -4,13 +4,13 @@
  * The page asks questions of the whole corpus and shows the answer three ways:
  * query → moments → views.
  *
- * A question is a boolean tree over pre-derived moments (analysis/moments.py),
+ * A question is a boolean tree over pre-derived moments (internal/analysis/moments),
  * not a list of rounds someone picked by hand, so "rounds where I got an AWP
  * opening kill AND we lost" is one query rather than an impossible
  * intersection of two selections. What the panel offers:
  *
  *   query panel     built entirely from /analyser/fields, so the filter
- *                   surface is defined once in analysis/query.py
+ *                   surface is defined once in internal/analysis/query
  *   facets          value counts within the current result set, returned with
  *                   every response, so filters read as a distribution
  *   result list     moment rows, each previewable / clippable / jumpable via
@@ -67,6 +67,16 @@ const Analyser = (() => {
     // "who was with them" and "who they were up against" are three different
     // fields, and picking a name is meaningless until you say which.
     let pickRole = 'player';
+    // Which facet groups, and whether the picker, are showing everything
+    // rather than their first slice - the presets' "+ N more" / "fewer",
+    // kept across re-renders so a filter click does not fold a list back up.
+    const expandedFacets = new Set();
+    let pickerExpanded = false;
+    // The "When in the round" histogram of the query WITHOUT its time filter,
+    // keyed by timeFreeKey - see histogram(). histShown is what is drawn,
+    // histDrag a click/drag in progress over it.
+    let histBase = null, histShown = null, histDrag = null;
+    const FACET_SHOW = 12;
     // Heatmap: sticky, so tightening a filter repaints the map instead of
     // making you ask for it again.
     let heatOn = false;
@@ -83,6 +93,8 @@ const Analyser = (() => {
      * @param {Function} [options.onHeat]     points -> void; absent hides the
      *        heatmap button entirely (a dead button is worse than none)
      * @param {Function} options.onScope      scope -> void, on every change
+     * @param {Function} [options.onResults] {total, rows, heatOn} -> void,
+     *        after every query lands - drives the page's flow strip
      * @param {Function} [options.onMapChange] map -> truthy to navigate away.
      *        Hangs off intent (a click), never off onScope - that channel is
      *        also the boot path, so a shared ?q= would navigate on load.
@@ -112,6 +124,9 @@ const Analyser = (() => {
             pickRoles:  document.getElementById('q-player-roles'),
             pickList:   document.getElementById('q-player-list'),
             pickHint:   document.getElementById('q-player-hint'),
+            jump:       document.getElementById('q-jump'),
+            findTab:    document.getElementById('side-tab-find'),
+            picker:     document.getElementById('q-picker'),
         };
 
         // Scope precedence: a ?q= spec in the URL wins (that is what makes a
@@ -128,6 +143,10 @@ const Analyser = (() => {
         // match the page is now built around.
         if (fromUrl) spec = ScopeLogic.reconcile(fromUrl, scopeCtx);
         else spec = ScopeLogic.applyKind(spec, scopeCtx.kind, scopeCtx);
+        // With nothing asked yet the presets are the first move, and an open
+        // player picker pushes everything else below the fold. Only at boot -
+        // after that the picker stays however the user left it.
+        if (el.picker && !QueryLogic.conditionCount(spec)) el.picker.open = false;
 
         MomentRow.wire(el.list, { onOverlay: onOverlayClick });
         el.clear.addEventListener('click', () => {
@@ -155,20 +174,12 @@ const Analyser = (() => {
             // shared, the seam is one hook, and a dead button is worse than no
             // button.
             el.heat.style.display = hooks.onHeat ? '' : 'none';
-            el.heat.addEventListener('click', () => {
-                heatOn = !heatOn;
-                el.heat.classList.toggle('on', heatOn);
-                // Switching it on needs the coordinate payload, which the
-                // previous response didn't carry - so re-run rather than
-                // paint a partial answer from the rows on screen.
-                el.heat.classList.toggle('active', heatOn);
-                if (heatOn) run(); else syncHeat();
-            });
+            el.heat.addEventListener('click', () => setHeat(!heatOn));
         }
         el.unit.addEventListener('change', () => setSpec(Object.assign({}, spec, { unit: el.unit.value })));
         el.sort.addEventListener('change', () => setSpec(Object.assign({}, spec, { sort: el.sort.value })));
         el.more.addEventListener('click', () => { shown += PAGE; renderList(); });
-        el.addAll.addEventListener('click', () => addToOverlay(last ? last.rows : []));
+        el.addAll.addEventListener('click', overlayAll);
         if (el.clearOv) {
             // Same seam as onAddRounds: the analyser asks, multi.js owns the
             // overlay. Offered only when the host can actually clear one - a
@@ -186,11 +197,23 @@ const Analyser = (() => {
             renderPicker();
         });
         if (el.pickList) el.pickList.addEventListener('click', (e) => {
+            if (e.target.closest('.q-more-toggle')) {
+                pickerExpanded = !pickerExpanded;
+                renderPicker();
+                return;
+            }
             const b = e.target.closest('.q-pick');
             if (b) applyValue(pickRole, b.dataset.name, e.altKey);
         });
 
         el.facets.addEventListener('click', onFacetClick);
+        el.agg.addEventListener('pointerdown', onHistDown);
+        el.agg.addEventListener('pointerover', onHistOver);
+        window.addEventListener('pointerup', onHistUp);
+        el.agg.addEventListener('click', e => {
+            if (e.target.closest('.q-hist-clear'))
+                setSpec(QueryLogic.removeCondition(spec, 't_into_round'), true);
+        });
         el.active.addEventListener('click', onActiveClick);
         el.presets.addEventListener('click', onPresetClick);
 
@@ -212,8 +235,15 @@ const Analyser = (() => {
     function buildStatics() {
         el.unit.innerHTML = units.map(u =>
             `<option value="${esc(u)}">${esc(QueryLogic.unitLabel(u))}</option>`).join('');
-        el.presets.innerHTML = presets.map(p =>
-            `<button type="button" class="q-preset" data-id="${esc(p.id)}">${esc(p.name)}</button>`).join('');
+        // A handful of questions up front, the rest behind one chip - the
+        // full list was a wall of buttons before anything else on the tab.
+        const btn = p => `<button type="button" class="q-preset" data-id="${esc(p.id)}">${esc(p.name)}</button>`;
+        const split = AnalyserFlowLogic.splitPresets(presets);
+        el.presets.innerHTML = split.top.map(btn).join('')
+            + (split.rest.length
+                ? `<span class="q-presets-extra">${split.rest.map(btn).join('')}</span>`
+                  + `<button type="button" class="q-preset-more" data-n="${split.rest.length}">+ ${split.rest.length} more</button>`
+                : '');
         el.group.innerHTML = '<option value="">nothing</option>' + breakdownDims.map(b =>
             `<option value="${esc(b.key)}">${esc(b.label)}</option>`).join('');
         // Corpus size is worth stating up front - it's the denominator behind
@@ -258,19 +288,26 @@ const Analyser = (() => {
         fetch('/analyser/query?q=' + (q || encodeURIComponent(JSON.stringify(QueryLogic.clean(spec))))
               // The map has to show the whole result set, not the page of rows
               // the list happens to render.
-              + (heatOn ? '&points=1' : ''))
+              + (heatOn ? '&points=1' : '')
+              // Every facet value, so each group's "+ N more" can expand in
+              // place; the first FACET_SHOW are drawn until it does.
+              + '&facets=all')
             .then(r => r.json())
             .then(d => {
                 el.list.classList.remove('q-busy');
                 if (!d.ok) { el.status.textContent = d.error || 'Query failed.'; return; }
                 last = d;
                 shown = PAGE;
+                if (!QueryLogic.get(spec, 't_into_round') && d.aggregates && d.aggregates.time_hist)
+                    histBase = { key: timeFreeKey(spec), hist: d.aggregates.time_hist };
                 renderCount();
                 renderAggregates();
                 renderBreakdown();
                 renderFacets();
+                renderPicker();
                 renderList();
                 syncHeat();
+                if (hooks.onResults) hooks.onResults({ total: d.total, rows: d.rows, heatOn: heatOn });
             })
             .catch(() => {
                 el.list.classList.remove('q-busy');
@@ -288,6 +325,7 @@ const Analyser = (() => {
         el.summary.textContent = QueryLogic.describe(spec, fields);
         const n = QueryLogic.conditionCount(spec);
         el.clear.style.display = n ? '' : 'none';
+        if (el.findTab) el.findTab.classList.toggle('q-landing', !n);
         el.any.classList.toggle('on', orMode);
         renderPicker();
         renderActive();
@@ -337,6 +375,12 @@ const Analyser = (() => {
     }
 
     function onPresetClick(e) {
+        const more = e.target.closest('.q-preset-more');
+        if (more) {
+            const open = el.presets.classList.toggle('expanded');
+            more.textContent = open ? 'fewer' : `+ ${more.dataset.n} more`;
+            return;
+        }
         const btn = e.target.closest('.q-preset');
         if (!btn) return;
         const p = presets.find(x => x.id === btn.dataset.id);
@@ -614,10 +658,45 @@ const Analyser = (() => {
     // team 2 = orange). Same convention as the Player tab's .pgroup-head.
     const TEAM_SIDE = { 1: 'ct', 2: 't' };
 
-    function pickChip(n) {
+    // The facet group each picker role filters on - the same field, so the
+    // group's per-name counts are the picker chips' counts.
+    const PICKER_FACET = { player: 'by_player', with_player: 'by_mate', vs_player: 'by_opp' };
+
+    /**
+     * Does the picker show every player in scope? Then the facet list's
+     * Player / With teammate / Against groups are the same names a second
+     * time (ten of them twice on a single match), and renderFacets drops
+     * them. Counted over the whole roster, so the with/against subsets fit
+     * too. Past PICKER_MAX the picker truncates and the facet groups stay as
+     * the "who shows up most" view of the results.
+     */
+    function pickerCoversAll() {
+        const names = new Set();
+        pickerMatches().forEach(m => {
+            const r = m.roster || {};
+            (r['1'] || []).concat(r['2'] || []).forEach(n => { if (n) names.add(n); });
+        });
+        return names.size > 0 && names.size <= PICKER_MAX;
+    }
+
+    function pickChip(n, counts) {
+        const c = counts[n];
         return `<button type="button" class="q-pick${facetActive(pickRole, n) ? ' on' : ''}`
             + `${facetNegated(pickRole, n) ? ' neg' : ''}" data-name="${esc(n)}"`
-            + ` title="Click to filter · Alt-click to exclude">${esc(n)}</button>`;
+            + ` title="Click to filter · Alt-click to exclude">${esc(n)}`
+            + (c ? `<span class="q-pick-n">${FmtLogic.num(c)}</span>` : '') + '</button>';
+    }
+
+    /** Would the collapsed picker cut any of these blocks off? Decides whether
+     *  an expanded picker offers "fewer" at all. */
+    function budgetWouldDrop(groups) {
+        let budget = PICKER_MAX;
+        return groups.some(g => {
+            const n = g.teams.reduce((a, t) => a + t.names.length, 0);
+            if (budget <= 0) return true;
+            budget -= n;
+            return false;
+        });
     }
 
     function renderPicker() {
@@ -640,8 +719,11 @@ const Analyser = (() => {
         // matches must not render 180 buttons, but a block that IS rendered
         // has to be complete, or its team columns read as rosters with players
         // missing - which is the one thing this grouping exists to show.
-        let budget = PICKER_MAX, dropped = 0, html = '';
+        let budget = pickerExpanded ? Infinity : PICKER_MAX, dropped = 0, html = '';
         const multi = groups.length > 1;
+        const counts = {};
+        const fb = last && last.facets && last.facets[PICKER_FACET[pickRole]];
+        ((fb && fb.values) || []).forEach(v => { counts[v.value] = v.n; });
         groups.forEach(g => {
             const n = g.teams.reduce((a, t) => a + t.names.length, 0);
             if (budget <= 0) { dropped += n; return; }
@@ -649,15 +731,17 @@ const Analyser = (() => {
             const teams = g.teams.map(t => {
                 const head = t.id ? `<div class="q-pick-team-head">Team ${t.id}</div>` : '';
                 return `<div class="q-pick-team ${TEAM_SIDE[t.id] || ''}">${head}`
-                    + `<div class="q-pick-chips">${t.names.map(pickChip).join('')}</div></div>`;
+                    + `<div class="q-pick-chips">${t.names.map(n => pickChip(n, counts)).join('')}</div></div>`;
             }).join('');
             html += '<div class="q-pick-block">'
                 + (multi && g.label ? `<div class="q-pick-match" title="${esc(g.label)}">${esc(g.label)}</div>` : '')
                 + `<div class="q-pick-teams">${teams}</div></div>`;
         });
         const more = dropped
-            ? `<span class="q-facet-more">+${dropped} more - keep typing, or narrow the scope</span>`
-            : (html ? '' : '<span class="q-facet-more">no players match</span>');
+            ? `<button type="button" class="q-more-toggle">+ ${dropped} more</button>`
+            : pickerExpanded && budgetWouldDrop(groups)
+                ? '<button type="button" class="q-more-toggle">fewer</button>'
+                : (html ? '' : '<span class="q-facet-more">no players match</span>');
         el.pickList.innerHTML = html + more;
 
         if (el.pickHint) {
@@ -675,7 +759,13 @@ const Analyser = (() => {
 
     function renderFacets() {
         const f = (last && last.facets) || {};
-        const flags = FLAGS.filter(k => fields[k]).map(k => {
+        // Only the flags these results carry - see AnalyserFlowLogic.flagsFor.
+        // A flag in the query stays, or the one that emptied the result could
+        // not be taken back off.
+        const applicable = AnalyserFlowLogic.flagsFor(
+            (last && last.rows) || [], FLAGS.filter(k => fields[k]),
+            k => !!QueryLogic.get(spec, k));
+        const flags = applicable.map(k => {
             const n = QueryLogic.get(spec, k);
             const state = !n ? '' : (n.v === false ? ' neg' : ' on');
             const tip = orMode
@@ -685,11 +775,16 @@ const Analyser = (() => {
                 title="${tip}">${esc(fields[k].label)}</button>`;
         }).join('');
 
-        const groups = Object.keys(f).map(key => {
+        const covered = pickerCoversAll();
+        const groups = Object.keys(f)
+            .filter(key => !(covered && Object.values(PICKER_FACET).indexOf(key) >= 0))
+            .map(key => {
             const field = FACET_FIELD[key];
             const g = f[key];
             const scoped = SCOPE_FACET[key];
-            const rows = g.values.map(v => {
+            const open = expandedFacets.has(key);
+            const extra = Math.max(0, g.values.length - FACET_SHOW);
+            const rows = (open ? g.values : g.values.slice(0, FACET_SHOW)).map(v => {
                 const active = scoped ? isScopeValueActive(key, v.value)
                                       : !!field && facetActive(field, v.value);
                 const neg = !scoped && !!field && facetNegated(field, v.value);
@@ -710,10 +805,15 @@ const Analyser = (() => {
             // How many VALUES are hidden, not how many moments they hold -
             // "+349 more" next to a list of player names reads as 349 more
             // players when it was really 349 more kills across 23 of them.
+            // Past the server's cap the rest cannot be expanded, so that part
+            // stays a plain count.
             const hidden = Math.max(0, (g.distinct || 0) - g.values.length);
-            const more = hidden
-                ? `<span class="q-facet-more" title="${g.other} more moments across ${hidden} other values">+${hidden} more</span>`
+            const toggle = extra
+                ? `<button type="button" class="q-more-toggle" data-facet-more="${esc(key)}">${open ? 'fewer' : `+ ${extra} more`}</button>`
                 : '';
+            const more = toggle + (hidden && (open || !extra)
+                ? `<span class="q-facet-more" title="${g.other} more moments across ${hidden} other values">+${hidden} not listed</span>`
+                : '');
             // A multi-valued group's counts overlap, and a column of numbers
             // that adds up to more than the result count reads as a bug unless
             // it says why.
@@ -724,9 +824,9 @@ const Analyser = (() => {
                 ${note}<div class="q-group-body">${rows}${more}</div></div>`;
         }).join('');
 
-        el.facets.innerHTML =
-            `<div class="q-group"><div class="q-group-title">Flags</div>
-             <div class="q-group-body">${flags}</div></div>` + groups;
+        el.facets.innerHTML = (flags
+            ? `<div class="q-group"><div class="q-group-title">Flags</div>
+             <div class="q-group-body">${flags}</div></div>` : '') + groups;
     }
 
     /** Is this map/match facet value what the page is currently scoped to? */
@@ -740,6 +840,13 @@ const Analyser = (() => {
     }
 
     function onFacetClick(e) {
+        const moreBtn = e.target.closest('[data-facet-more]');
+        if (moreBtn) {
+            const k = moreBtn.dataset.facetMore;
+            if (!expandedFacets.delete(k)) expandedFacets.add(k);
+            renderFacets();
+            return;
+        }
         const flag = e.target.closest('.q-flag');
         if (flag && orMode) {
             setSpec(QueryLogic.addAny(spec, { f: flag.dataset.flag, op: 'is', v: true }), true);
@@ -792,8 +899,22 @@ const Analyser = (() => {
         el.status.textContent = d.truncated
             ? `showing the first ${d.rows.length} of ${FmtLogic.num(d.total)} · ${scope}`
             : `${FmtLogic.num(d.total)} of ${inScope} moments in scope · ${scope}`;
-        el.addAll.style.display = d.total ? '' : 'none';
-        el.addAll.textContent = `+ Overlay all ${Math.min(d.rows.length, d.total)}`;
+        // The overlay's unit is a round on the canvas's one map, so say how
+        // many ROUNDS this really puts there - "Overlay all 400" for 400 kills
+        // from 60 rounds, some on other maps, overstated it.
+        const nRounds = AnalyserFlowLogic.roundCount(d.rows,
+            scopeCtx.map ? MapsLogic.canonical(scopeCtx.map) : '');
+        el.addAll.style.display = nRounds ? '' : 'none';
+        el.addAll.textContent = `+ Overlay ${nRounds} round${nRounds === 1 ? '' : 's'}`;
+        // The rows are a page of the result, and the overlay can only take the
+        // rounds those rows name. Say so on the button, not only on the card
+        // over an empty map - the button is also used once the map is full.
+        el.addAll.title = d.truncated
+            ? `From the first ${FmtLogic.num(d.rows.length)} of ${FmtLogic.num(d.total)} results `
+              + '- narrow the query to reach the rest'
+            : '';
+        if (d.truncated) el.addAll.textContent += ` · first ${FmtLogic.num(d.rows.length)} results`;
+        if (el.jump) el.jump.textContent = d.total ? `→ ${FmtLogic.num(d.total)} results below` : '';
         if (el.clearOv) el.clearOv.style.display = hooks.onClearRounds ? '' : 'none';
     }
 
@@ -969,14 +1090,73 @@ const Analyser = (() => {
      * @returns {string} HTML
      */
     function histogram(h) {
-        if (!h || !h.bins || !h.bins.length) return '';
-        const max = Math.max.apply(null, h.bins) || 1;
-        const bars = h.bins.map((n, i) =>
-            `<i style="height:${Math.round(100 * n / max)}%" title="${i * h.bin_s}–${(i + 1) * h.bin_s}s: ${n}"></i>`
+        // While a time span is picked, draw the distribution from BEFORE it
+        // was picked (histBase), with the span lit: the filtered result's own
+        // histogram is just the chosen bars, which leaves nothing to click
+        // for a different span. Only while the rest of the question is
+        // unchanged - otherwise the old shape would describe another query.
+        const cond = QueryLogic.get(spec, 't_into_round');
+        const H = (cond && histBase && histBase.key === timeFreeKey(spec)) ? histBase.hist : h;
+        histShown = H;
+        if (!H || !H.bins || !H.bins.length) return '';
+        const max = Math.max.apply(null, H.bins) || 1;
+        const lit = i => AnalyserFlowLogic.histBinSelected(cond, i, H.bin_s);
+        const bars = H.bins.map((n, i) =>
+            `<i data-bin="${i}" class="${lit(i) ? 'on' : ''}" style="height:${Math.round(100 * n / max)}%"`
+            + ` title="${i * H.bin_s}–${(i + 1) * H.bin_s}s: ${n} · click to filter, drag for a span"></i>`
         ).join('');
-        return `<div class="q-hist"><div class="q-hist-title">When in the round</div>
-            <div class="q-hist-bars">${bars}</div>
-            <div class="q-hist-axis"><span>0s</span><span>${h.bins.length * h.bin_s}s</span></div></div>`;
+        const span = !cond ? ''
+            : cond.op === 'between' && Array.isArray(cond.v) ? `${cond.v[0]}–${cond.v[1]}s`
+            : cond.op === 'gte' ? `from ${cond.v}s` : QueryLogic.describe({ where: { all: [cond] } }, fields);
+        const head = cond
+            ? `<button type="button" class="q-more-toggle q-hist-clear" title="Show every time again">× ${esc(span)}</button>`
+            : '<span class="q-hist-hint">click or drag to filter</span>';
+        return `<div class="q-hist"><div class="q-hist-title">When in the round ${head}</div>
+            <div class="q-hist-bars${cond ? ' has-sel' : ''}">${bars}</div>
+            <div class="q-hist-axis"><span>0s</span><span>${H.bins.length * H.bin_s}s</span></div></div>`;
+    }
+
+    /** The spec as a question about everything BUT time - what histBase is
+     *  keyed on. Sort and breakdown don't change the distribution. */
+    function timeFreeKey(sp) {
+        const s = QueryLogic.clean(QueryLogic.removeCondition(sp, 't_into_round'));
+        delete s.sort; delete s.group_by;
+        return JSON.stringify(s);
+    }
+
+    // Click a bar: that 5 s. Drag across bars: that span. The same span
+    // again: cleared. A drag is previewed with .pre until the button lifts.
+    function histPaint() {
+        if (!histDrag) return;
+        const a = Math.min(histDrag.a, histDrag.b), b = Math.max(histDrag.a, histDrag.b);
+        el.agg.querySelectorAll('.q-hist-bars i').forEach(i => {
+            const n = +i.dataset.bin;
+            i.classList.toggle('pre', n >= a && n <= b);
+        });
+    }
+    function onHistDown(e) {
+        const bar = e.target.closest('.q-hist-bars i');
+        if (!bar || !histShown) return;
+        e.preventDefault();
+        histDrag = { a: +bar.dataset.bin, b: +bar.dataset.bin };
+        histPaint();
+    }
+    function onHistOver(e) {
+        if (!histDrag) return;
+        const bar = e.target.closest('.q-hist-bars i');
+        if (!bar) return;
+        histDrag.b = +bar.dataset.bin;
+        histPaint();
+    }
+    function onHistUp() {
+        if (!histDrag) return;
+        const d = histDrag;
+        histDrag = null;
+        const span = AnalyserFlowLogic.histSpan(d.a, d.b, histShown.bins.length, histShown.bin_s);
+        const cur = QueryLogic.get(spec, 't_into_round');
+        setSpec(AnalyserFlowLogic.sameSpan(cur, span)
+            ? QueryLogic.removeCondition(spec, 't_into_round')
+            : QueryLogic.setCondition(spec, 't_into_round', span.op, span.v), true);
     }
 
     function renderList() {
@@ -1025,7 +1205,26 @@ const Analyser = (() => {
         });
     }
 
+    /** Turn the result heatmap on or off. Switching it on needs the
+     *  coordinate payload, which the previous response didn't carry - so
+     *  re-run rather than paint a partial answer from the rows on screen. */
+    function setHeat(on) {
+        if (!hooks.onHeat || !el.heat) return;
+        heatOn = !!on;
+        el.heat.classList.toggle('on', heatOn);
+        el.heat.classList.toggle('active', heatOn);
+        if (heatOn) run();
+        else {
+            syncHeat();
+            if (hooks.onResults && last) hooks.onResults({ total: last.total, rows: last.rows, heatOn: false });
+        }
+    }
+
     // ── overlay hand-off ──────────────────────────────────────────────────────
+
+    /** Put every matched row's round on the map (the "+ Overlay" button and
+     *  the empty-map card both come here). */
+    function overlayAll() { addToOverlay(last ? last.rows : []); }
 
     function onOverlayClick(mid) {
         const i = +String(mid).split('-').pop();
@@ -1041,21 +1240,46 @@ const Analyser = (() => {
      */
     function addToOverlay(rows) {
         if (!hooks.onAddRounds || !rows || !rows.length) return;
-        const seen = new Set();
+        const byRound = new Map();
         const picks = [];
         rows.forEach(r => {
             if (r.round == null) return;
             const key = r.match + ':' + r.round;
-            if (seen.has(key)) return;
-            seen.add(key);
-            picks.push({ match: r.match, map: r.map, round: r.round,
-                         tick: r.tick, player: r.player });
+            let pick = byRound.get(key);
+            if (!pick) {
+                pick = { match: r.match, map: r.map, round: r.round,
+                         tick: r.tick, players: [], moments: [], named: [] };
+                byRound.set(key, pick);
+                picks.push(pick);
+            }
+            // Everyone the round's matched moments name - the killer AND the
+            // killed, not just the first row's subject - is drawn, and keeps
+            // their name under Auto while THEIR moment plays (its clip window;
+            // multi.js's roundNames): three AWP kills in one round name each
+            // pair around its own kill.
+            const names = AnalyserFlowLogic.momentNames(r);
+            names.forEach(p => {
+                if (pick.players.indexOf(p) < 0) pick.players.push(p);
+            });
+            const win = AnalyserFlowLogic.nameWindow(r);
+            if (win && names.length) pick.named.push({ names: names, from: win.from, to: win.to });
+            // Every matched moment in the round, not just the first - each
+            // becomes a marker on the playback timeline, so two AWP kills in
+            // one round are two places to jump to.
+            if (typeof r.tick === 'number') {
+                pick.moments.push({ tick: r.tick, kind: r.kind,
+                    // "mss · Kill (USP-S) vs Bad Muttley" - the same
+                    // pieces the result row itself reads.
+                    label: [r.player, (r.label || r.kind) + (r.other ? ' vs ' + r.other : '')]
+                        .filter(Boolean).join(' · ') });
+            }
         });
         hooks.onAddRounds(picks);
     }
 
     return { init, getSpec: () => QueryLogic.clean(spec), setSpec,
-             setScope, setScopeFiles, requestMap,
+             setScope, setScopeFiles, requestMap, overlayAll, setHeat,
+             getFields: () => fields,
              getScope: () => ScopeLogic.kindOf(spec, scopeCtx) };
     // (heatOn is intentionally not exported: the map owns what it draws, and
     // the only way in is the onHeat hook.)

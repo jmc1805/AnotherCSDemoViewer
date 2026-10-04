@@ -13,7 +13,7 @@
 (function () {
     'use strict';
     const LOGIC = (typeof AssetsLogic !== 'undefined') ? AssetsLogic : null;
-    // app.py's /assets/ route, which serves paths.ASSETS_DIR wherever it lives
+    // the server's /assets/ route, which serves the assets dir (internal/paths) wherever it lives
     // (static/assets/ in a checkout, the user's data dir in the desktop build).
     const BASE = '/assets/';
 

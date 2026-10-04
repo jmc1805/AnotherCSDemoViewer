@@ -42,7 +42,9 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"sync"
 
 	"github.com/andybalholm/brotli"
 )
@@ -153,11 +155,13 @@ func writeChunksV2(c *collector, chunksDir string) ([]ChunkEntry, error) {
 	}
 	sort.Ints(roundOrder)
 
+	// Planning is serial and cheap; the writes are not. Splitting them is what
+	// lets the brotli pass run on every core - see writeChunkPlans. Planning
+	// first is also what preserves the numbering exactly: an empty group must
+	// not consume a chunk index, which the `continue` below is responsible for.
 	var entries []ChunkEntry
+	var plans []chunkPlan
 	chunkIdx := 0
-	// Chunk writing is ~30% of a parse, so it reports per chunk rather than
-	// sitting at one fraction for seconds (see reportProgress in main.go).
-	nChunks := (len(roundOrder) + roundsPerChunk - 1) / roundsPerChunk
 	for i := 0; i < len(roundOrder); i += roundsPerChunk {
 		end := i + roundsPerChunk
 		if end > len(roundOrder) {
@@ -175,20 +179,104 @@ func writeChunksV2(c *collector, chunksDir string) ([]ChunkEntry, error) {
 		}
 
 		filename := fmt.Sprintf("ticks_chunk_%03d.bin.br", chunkIdx)
-		if err := writeOneChunkV2(c, chunkTicks, filepath.Join(chunksDir, filename)); err != nil {
-			return nil, fmt.Errorf("v2 chunk %d: %w", chunkIdx, err)
-		}
+		plans = append(plans, chunkPlan{
+			idx: chunkIdx, filename: filepath.Join(chunksDir, filename), ticks: chunkTicks,
+		})
 		entries = append(entries, ChunkEntry{
 			File: filename, Chunk: chunkIdx,
 			RoundStart: group[0], RoundEnd: group[len(group)-1],
 			TickStart: chunkTicks[0], TickEnd: chunkTicks[len(chunkTicks)-1],
 		})
 		chunkIdx++
-		if nChunks > 0 {
-			reportProgress("chunks", float64(chunkIdx)/float64(nChunks))
-		}
+	}
+
+	if err := writeChunkPlans(c, plans); err != nil {
+		return nil, err
 	}
 	return entries, nil
+}
+
+// chunkPlan is one chunk's work, decided serially before any of it is written.
+type chunkPlan struct {
+	idx      int
+	filename string
+	ticks    []int
+}
+
+// writeChunkPlans runs the chunk writes across every core.
+//
+// Chunk writing is ~30% of a parse and almost all of that is the brotli-9 pass
+// at the end of writeOneChunkV2, so this is the parser's one embarrassingly
+// parallel stage. Three things make it safe, and all three are load-bearing:
+//
+//   - writeOneChunkV2 only READS the collector (c.tickData and c.steamIDs) and
+//     never writes to it, so concurrent map reads need no lock. Parsing is long
+//     finished by the time this runs, so nothing is writing either.
+//   - Each plan owns its own tick slice and its own output file, decided above.
+//   - brotli's encoder is deterministic - no goroutines, no randomness, no
+//     timestamps - so a chunk compressed in a worker is byte-for-byte the chunk
+//     it was when this loop was serial.
+//
+// Progress is reported from a COMPLETION counter, not a chunk index: chunks
+// finish out of order, and internal/webserver's setProgress takes a max, so a
+// fraction that walked backwards would silently stick the bar.
+func writeChunkPlans(c *collector, plans []chunkPlan) error {
+	if len(plans) == 0 {
+		return nil
+	}
+	workers := runtime.NumCPU()
+	if workers > len(plans) {
+		workers = len(plans)
+	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	var (
+		mu    sync.Mutex // guards done and the stdout write in reportProgress
+		done  int
+		first error // the lowest-indexed failure, so the message is stable
+		next  = make(chan int)
+		wg    sync.WaitGroup
+	)
+
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				p := plans[i]
+				err := writeOneChunkV2(c, p.ticks, p.filename)
+				mu.Lock()
+				if err != nil {
+					if first == nil || p.idx < firstIdx(first) {
+						first = fmt.Errorf("v2 chunk %d: %w", p.idx, err)
+					}
+				}
+				done++
+				reportProgress("chunks", float64(done)/float64(len(plans)))
+				mu.Unlock()
+			}
+		}()
+	}
+	for i := range plans {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	return first
+}
+
+// firstIdx pulls the chunk number back out of an error built above, so that a
+// second failure only replaces the first when it came from an earlier chunk.
+// Serial writing failed on the earliest chunk by construction; this keeps the
+// message identical rather than reporting whichever goroutine lost the race.
+func firstIdx(err error) int {
+	var n int
+	if _, e := fmt.Sscanf(err.Error(), "v2 chunk %d:", &n); e != nil {
+		return 1 << 30
+	}
+	return n
 }
 
 func writeOneChunkV2(c *collector, chunkTicks []int, path string) error {

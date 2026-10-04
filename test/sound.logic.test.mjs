@@ -25,8 +25,45 @@ const near = (a, b, m, tol = 1e-6) => ok(Math.abs(a - b) <= tol, `${m} (got ${a}
     eq(S.shotRadius('weapon_m4a1_silencer'), S.RADII.gunshot_sil, 'M4A1-S is quiet');
     eq(S.shotRadius('weapon_m4a4'), S.RADII.gunshot, 'M4A4 is NOT the silenced M4');
     eq(S.shotRadius(undefined), S.RADII.gunshot, 'unknown weapon assumed loud (the safe direction)');
-    ok(S.RADII.gunshot_sil < S.RADII.footstep,
-       'a suppressed shot carries less far than a footstep - the point of the model');
+    // The MP5-SD's fire event is named `Weapon_MP5.Single`, like any other
+    // rifle's, but weapons.vdata calls it WEAPONSILENCER_INTEGRATED and the
+    // event carries the suppressed curve. It was missed for exactly that
+    // reason, and drawn at more than twice its real reach.
+    eq(S.shotRadius('weapon_mp5sd'), S.RADII.gunshot_sil, 'MP5-SD is suppressed');
+    eq(S.shotRadius('mp5sd'), S.RADII.gunshot_sil, 'MP5-SD under its bare name too');
+    eq(S.shotRadius('weapon_mp7'), S.RADII.gunshot, 'MP7 is not an MP5-SD');
+    eq(S.shotRadius('weapon_mp9'), S.RADII.gunshot, 'MP9 is not an MP5-SD');
+
+    ok(S.RADII.gunshot_sil < S.RADII.gunshot,
+       'a suppressed shot carries less far than an unsuppressed one - the point of the model');
+    // This assertion used to read `gunshot_sil < footstep`, which was a
+    // consequence of the old guessed 900 and is simply false: 1400 against
+    // 1100. Suppression deletes the *Distant layer (2869 -> 1400); it does not
+    // make a gunshot quieter than walking.
+    ok(S.RADII.gunshot_sil > S.RADII.footstep,
+       'a suppressed shot still carries further than a footstep');
+}
+
+// ── sliceRadius: the ring is a sphere seen from above ────────────────────────
+{
+    eq(S.sliceRadius(1100, 0), 1100, 'same height - the full equator');
+    eq(S.sliceRadius(1100, null), 1100, 'unknown height does not shrink the ring');
+    eq(S.sliceRadius(1100, undefined), 1100, 'undefined height either');
+    eq(S.sliceRadius(1100, NaN), 1100, 'nor a NaN from a bad parse');
+    near(S.sliceRadius(1000, 600), 800, 'a 3-4-5 triangle');
+    near(S.sliceRadius(1000, -600), 800, 'sign of the offset does not matter');
+    eq(S.sliceRadius(1100, 1100), 0, 'exactly at the reach: nothing');
+    eq(S.sliceRadius(1100, 2000), 0, 'beyond the reach: nothing, never negative');
+
+    // The question the function exists to answer: on a layered map, how much
+    // of a footstep survives the climb to a listener on the other floor. 500u
+    // of separation costs a footstep only ~10% of its ground reach, which is
+    // the useful surprise - height matters far less than the Pythagoras makes
+    // it look until it matters all at once.
+    near(S.sliceRadius(S.RADII.footstep, 500), 979.7959, 'a footstep 500u below', 1e-3);
+    near(S.sliceRadius(S.RADII.footstep, 1000), 458.2576, 'and 1000u below', 1e-3);
+    eq(S.sliceRadius(S.RADII.gunshot_sil, 1500), 0,
+       'a suppressed shot 1500u above the listener is inaudible outright');
 }
 
 // ── movement: silent below the cutoff, flat above it ─────────────────────────
@@ -116,7 +153,6 @@ const near = (a, b, m, tol = 1e-6) => ok(Math.abs(a - b) <= tol, `${m} (got ${a}
     const out = S.events({ tick: 2000, he, flashes });
     eq(out.length, 2, 'HE and flash detonations are both sounds');
     ok(out.every(s => s.radius === S.RADII.explosion), 'both at the explosion radius');
-    ok(S.RADII.explosion > S.RADII.footstep, 'an explosion carries further than a footstep');
 
     const bomb = [
         { tick: 3000, event: 'plant', X: 1, Y: 2 },
@@ -128,16 +164,57 @@ const near = (a, b, m, tol = 1e-6) => ok(Math.abs(a - b) <= tol, `${m} (got ${a}
     eq(S.events({ tick: 3100, bomb }).length, 1, 'a defuse is a sound');
     eq(S.events({ tick: 3200, bomb }).length, 0, 'dropping the bomb is not modelled as one');
     eq(S.events({ tick: 3300, bomb }).length, 0, 'picking it up is not either');
-    eq(S.events({ tick: 3000, bomb })[0].radius, S.RADII.bomb, 'plant at the bomb radius');
+
+    // The plant and the defuse are not one sound and were modelled as one:
+    // c4.plant reaches 4100u, c4.disarmstart 2000u.
+    eq(S.events({ tick: 3000, bomb })[0].radius, S.RADII.bomb_plant, 'plant at the plant radius');
+    eq(S.events({ tick: 3100, bomb })[0].radius, S.RADII.bomb_defuse, 'defuse at the defuse radius');
+    ok(S.RADII.bomb_plant > S.RADII.bomb_defuse, 'the plant is the louder of the two');
+
+    // Infernos key on start_tick, not tick, unlike every other array here.
+    const infernos = [{ start_tick: 4000, end_tick: 4450, X: 9, Y: 10, Z: 11 }];
+    const fire = S.events({ tick: 4000, infernos });
+    eq(fire.length, 1, 'a molotov catching is a sound');
+    eq(fire[0].radius, S.RADII.fire_ignite, 'at the ignition radius, not the burn loop');
+    eq(fire[0].kind, 'fire', 'tagged as fire');
+    eq(fire[0].z, 11, 'and carries its height through');
 }
 
-// ── the table itself ─────────────────────────────────────────────────────────
+// ── sources carry their height when the parse recorded one ───────────────────
 {
-    ok(S.RADII.gunshot >= 3900 && S.RADII.gunshot <= 4000,
-       'unsuppressed gunfire ~4000u, per the measured range');
-    ok(S.RADII.footstep >= 1000 && S.RADII.footstep <= 1200,
-       'running footsteps ~1100u');
-    ok(S.RADII.bomb >= 1000, 'plant/defuse is a loud, non-silenceable action');
+    const shots = [
+        { tick: 10, eye_x: 1, eye_y: 2, eye_z: 64, weapon: 'weapon_ak47' },
+        { tick: 10, X: 3, Y: 4, weapon: 'weapon_ak47' },          // pre-Z parse
+    ];
+    const out = S.events({ tick: 10, shots });
+    eq(out[0].z, 64, 'eye_z is passed through for sliceRadius');
+    eq(out[1].z, undefined, 'an old parse reports unknown, NOT ground level');
+    // Absent must survive the round trip as absent: sliceRadius reads null/
+    // undefined as "do not shrink", and a 0 here would claim same-floor.
+    eq(S.sliceRadius(S.RADII.gunshot, out[1].z), S.RADII.gunshot,
+       'a source with no height is drawn at full reach');
+}
+
+// ── the table itself: transcriptions, not estimates ──────────────────────────
+{
+    // Exact values, because these are transcriptions of Valve's own
+    // distance_volume_mapping_curves - the same treatment MAP_LIBRARY's radar
+    // calibration gets. `tools/extract_sound_params.py` is the real guard: it
+    // re-derives all of them from the VPK and fails on a mismatch.
+    eq(S.RADII.footstep, 1100, 'Base.Footstep');
+    eq(S.RADII.gunshot, 2869, 'Weapon_*.SingleDistant horizon (2868.57)');
+    eq(S.RADII.gunshot_sil, 1400, 'Weapon_USP.SilencedShot, no distant layer');
+    eq(S.RADII.explosion, 2800, 'BaseGrenade/Flashbang .ExplodeDistant');
+    eq(S.RADII.fire_ignite, 3000, 'Molotov.Start');
+    eq(S.RADII.fire_loop, 1200, 'Inferno.Loop');
+    eq(S.RADII.bomb_plant, 4100, 'c4.plant');
+    eq(S.RADII.bomb_defuse, 2000, 'c4.disarmstart');
+
+    ok(S.RADII.explosion > S.RADII.footstep, 'an explosion carries further than a footstep');
+    ok(S.RADII.bomb_plant > S.RADII.gunshot,
+       'the plant is the loudest thing on the map - louder than any gun');
+    ok(S.RADII.fire_ignite > S.RADII.fire_loop,
+       'the whoosh carries further than the burn that follows it');
     ok(S.DECAY.gunshot < S.DECAY.explosion && S.DECAY.explosion < S.DECAY.bomb,
        'decays are ordered shortest-to-longest by how long the real cue lasts');
 }

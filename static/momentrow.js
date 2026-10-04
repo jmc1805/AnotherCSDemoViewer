@@ -74,7 +74,7 @@ const MomentRow = (() => {
     }
 
     /**
-     * Kick off a real in-game CS2 clip recording (clip_record.py - HLAE) and
+     * Kick off a real in-game CS2 clip recording (internal/cliprecord - HLAE) and
      * poll it to completion. Ends in a clear "not configured" message unless
      * this machine has CS2 + HLAE + ffmpeg installed and set in Settings.
      */
@@ -178,6 +178,12 @@ const MomentRow = (() => {
                 return;
             }
 
+            const del = e.target.closest('.mr-delete-btn[data-id]');
+            if (del && scope.contains(del)) {
+                if (cur.onDelete) cur.onDelete(del.dataset.id, del);
+                return;
+            }
+
             const overlay = e.target.closest('.mr-overlay-btn[data-mid]');
             if (overlay && scope.contains(overlay)) {
                 if (cur.onOverlay) cur.onOverlay(overlay.dataset.mid, overlay);
@@ -193,7 +199,7 @@ const MomentRow = (() => {
 
     /**
      * Show "🎥 show clip" (closed) for rows whose clip already exists on disk.
-     * app.py attaches `clip_url` per request when the .mp4 is there.
+     * the server attaches `clip_url` per request when the .mp4 is there.
      */
     function primeClips(scope, rows, idPrefix) {
         (rows || []).forEach((row, i) => {

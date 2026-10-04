@@ -141,15 +141,33 @@ type SmokeEvent struct {
 	// to trajectory correlation + radial approximation, see utilfx.logic.js).
 	Weapon string     `json:"weapon,omitempty"`
 	Cells  []FireCell `json:"cells,omitempty"`
+	// Additive, smokes only (2026-09-18): the smoke's decoded voxel
+	// footprint, flat quads [dx, dy, dist, arrive, ...] - see smokevoxels.go.
+	// Absent on old parses and on smokes whose voxel stream never arrived.
+	Voxels []int `json:"voxels,omitempty"`
 }
 
-// FireCell is one fire spot's first-seen (ignition) tick and position.
-// Cells only ever accumulate while an inferno burns, so "every cell with
-// tick <= now" reconstructs the footprint at any playback time.
+// FireCell is one fire spot's first-seen (ignition) tick and position, and
+// (additive, 2026-09-18) the tick it went out. End is absent on old parses
+// and for a cell still burning when the inferno expired; a cell that goes out
+// and re-ignites keeps its first ignition and loses End.
 type FireCell struct {
 	Tick int     `json:"tick"`
 	X    float64 `json:"X"`
 	Y    float64 `json:"Y"`
+	End  *int    `json:"end,omitempty"`
+}
+
+// Fizzle is a molotov/incendiary whose projectile was destroyed without an
+// inferno starting: it landed in a smoke (CS2 extinguishes it) or burst in
+// mid-air. The client tells the two apart by smoke overlap.
+type Fizzle struct {
+	Tick        int     `json:"tick"`
+	X           float64 `json:"X"`
+	Y           float64 `json:"Y"`
+	Z           float64 `json:"Z"`
+	Weapon      string  `json:"weapon"`
+	ThrowerName string  `json:"thrower_name"`
 }
 
 type GrenadeDetonate struct {
@@ -287,11 +305,15 @@ type MatchOutput struct {
 	Grenades     []GrenadeTrajectory `json:"grenades"`
 	Bomb         []BombEvent         `json:"bomb"`
 	Items        []DroppedItem       `json:"items,omitempty"`
+	Fizzles      []Fizzle            `json:"fizzles"`
 	Ranks        []PlayerRank        `json:"ranks"`
 	// FACEIT room id, read from the .dem filename (see faceitMatchID). Only
 	// set for a FACEIT demo whose original name survived; omitempty because
 	// "not a FACEIT match" and "id unknown" are both nothing to link to.
 	FaceitMatchID string `json:"faceitMatchId,omitempty"`
+	// Who ran the server: "valve" | "faceit" | "other" (serverFromHeader).
+	// omitempty so an old parse reads as "unknown", never as "other".
+	Server string `json:"server,omitempty"`
 }
 
 // ── Weapon name map (weapon_ prefix format viewer.js expects) ─────────────────
@@ -533,7 +555,48 @@ type smokeState struct {
 	thrower   string
 	weapon    string         // infernos only: "Molotov" | "Incendiary"
 	cells     []FireCell     // infernos only: ignition timeline
-	cellSeen  map[int64]bool // quantized cell positions already recorded
+	cellIdx   map[int64]int  // quantized cell position -> index into cells
+	cellLit   map[int64]bool // cells burning in the previous frame
+	voxels    *smokeVoxelLog // smokes only: the entity's voxel stream
+}
+
+// maxFireCells caps one inferno's recorded cells so a pathological demo
+// can't bloat the JSON.
+const maxFireCells = 96
+
+// trackFireCells records, for one frame's burning fire positions, each cell's
+// ignition (quantized to a 32-unit grid, first frame it burns) and the tick
+// it went out: a cell burning last frame and absent now gets End, and one
+// that re-ignites loses it again. Cells only ever accumulate, so "ignited by
+// now and not yet out" reconstructs the footprint at any playback time - and
+// a smoke landing on the fire shows up as the cells it covers going out.
+func (s *smokeState) trackFireCells(active [][2]float64, tick int) {
+	lit := make(map[int64]bool, len(active))
+	for _, f := range active {
+		key := (int64(f[0]/32)+1<<20)<<21 | (int64(f[1]/32) + 1<<20)
+		if lit[key] {
+			continue
+		}
+		lit[key] = true
+		if i, ok := s.cellIdx[key]; ok {
+			s.cells[i].End = nil
+			continue
+		}
+		if len(s.cells) >= maxFireCells {
+			continue
+		}
+		s.cellIdx[key] = len(s.cells)
+		s.cells = append(s.cells, FireCell{Tick: tick, X: f[0], Y: f[1]})
+	}
+	for key := range s.cellLit {
+		if !lit[key] {
+			if i, ok := s.cellIdx[key]; ok && s.cells[i].End == nil {
+				end := tick
+				s.cells[i].End = &end
+			}
+		}
+	}
+	s.cellLit = lit
 }
 
 type roundState struct {
@@ -564,6 +627,7 @@ type collector struct {
 	// thrower name → last fire-grenade type seen in flight ("Molotov" |
 	// "Incendiary"); consumed by InfernoStart to tag the inferno's weapon.
 	lastFireNade map[string]string
+	fizzles      fizzleTracker
 
 	kills    []Kill
 	damage   []Damage
@@ -854,6 +918,7 @@ func (c *collector) register(p dem.Parser) {
 			y:         y,
 			z:         safeScalar(e.Position.Z),
 			thrower:   thrower,
+			voxels:    newSmokeVoxelLog(),
 		}
 	})
 
@@ -866,6 +931,7 @@ func (c *collector) register(p dem.Parser) {
 				Y:           s.y,
 				Z:           s.z,
 				ThrowerName: s.thrower,
+				Voxels:      s.voxels.footprint(s.startTick),
 			})
 			delete(c.pendingSmokes, e.GrenadeEntityID)
 		}
@@ -884,6 +950,7 @@ func (c *collector) register(p dem.Parser) {
 		// InfernoExpired overrides with the fully-expanded hull centroid.
 		cx, cy, cz := infernoCenter(e.Inferno)
 		id := int(e.Inferno.UniqueID())
+		c.fizzles.ignite(thrower, p.CurrentFrame())
 		c.pendingInfernos[id] = &smokeState{
 			startTick: p.CurrentFrame(),
 			x:         cx,
@@ -891,7 +958,8 @@ func (c *collector) register(p dem.Parser) {
 			z:         cz,
 			thrower:   thrower,
 			weapon:    c.lastFireNade[thrower], // "" when the throw predates parsing
-			cellSeen:  make(map[int64]bool),
+			cellIdx:   make(map[int64]int),
+			cellLit:   make(map[int64]bool),
 		}
 	})
 
@@ -920,12 +988,57 @@ func (c *collector) register(p dem.Parser) {
 		}
 	})
 
+	// ── Molotovs that never became an inferno ─────────────────────────────────
+	p.RegisterEventHandler(func(e events.GrenadeProjectileDestroy) {
+		pr := e.Projectile
+		if pr == nil || pr.WeaponInstance == nil {
+			return
+		}
+		weapon := ""
+		switch pr.WeaponInstance.Type {
+		case common.EqMolotov:
+			weapon = "Molotov"
+		case common.EqIncendiary:
+			weapon = "Incendiary"
+		default:
+			return
+		}
+		thrower := ""
+		if pr.Thrower != nil {
+			thrower = pr.Thrower.Name
+		}
+		pos := pr.Position()
+		x, y := safeXY(pos.X, pos.Y)
+		c.fizzles.destroyed(Fizzle{
+			Tick: p.CurrentFrame(), X: x, Y: y, Z: safeScalar(pos.Z),
+			Weapon: weapon, ThrowerName: thrower,
+		})
+	})
+
 	// ── Flash detonation ───────────────────────────────────────────────────────
+	// demoinfocs v5 dispatches FlashExplode TWICE per flash on a CS2 demo: once
+	// from the demo's own flashbang_detonate game event and once from the
+	// projectile entity's OnDestroy, a "mimic Source 1 game events" shim that
+	// is not disabled when the real event is present. Both land on the same
+	// frame, from the same thrower, a few hundredths of a unit apart. Measured
+	// 2026-09-27: every corpus match carried exactly 2× its flashes (3576 rows,
+	// 1788 flashes), which doubled every flash count downstream. HE, smokes and
+	// infernos have no such shim and were never doubled. The first copy wins.
+	var flashFrame int = -1
+	flashSeen := map[string]bool{}
 	p.RegisterEventHandler(func(e events.FlashExplode) {
 		thrower := ""
 		if e.Thrower != nil {
 			thrower = e.Thrower.Name
 		}
+		if f := p.CurrentFrame(); f != flashFrame {
+			flashFrame = f
+			clear(flashSeen)
+		}
+		if flashSeen[thrower] {
+			return
+		}
+		flashSeen[thrower] = true
 		x, y := safeXY(e.Position.X, e.Position.Y)
 		c.flashes = append(c.flashes, GrenadeDetonate{
 			Tick: p.CurrentFrame(), X: x, Y: y, Z: safeScalar(e.Position.Z), ThrowerName: thrower,
@@ -1188,30 +1301,50 @@ func (c *collector) register(p dem.Parser) {
 			}
 		}
 
-		// Inferno fire-cell ignition timeline: record each burning cell the
-		// first frame it appears (quantized to a 32-unit grid), capped so a
-		// pathological demo can't bloat the JSON. Cells only accumulate, so
-		// the viewer reconstructs the spreading footprint from tick order.
+		// Inferno fire-cell timeline: each cell's ignition and extinguish
+		// tick - see trackFireCells.
 		for _, inf := range gs.Infernos() {
 			if inf == nil {
 				continue
 			}
 			s, ok := c.pendingInfernos[int(inf.UniqueID())]
-			if !ok || len(s.cells) >= 96 {
+			if !ok {
 				continue
 			}
+			var active [][2]float64
 			for _, f := range inf.Fires().Active().List() {
 				fx, fy := safeXY(f.X, f.Y)
-				key := (int64(fx/32)+1<<20)<<21 | (int64(fy/32) + 1<<20)
-				if s.cellSeen[key] {
-					continue
-				}
-				s.cellSeen[key] = true
-				s.cells = append(s.cells, FireCell{Tick: tick, X: fx, Y: fy})
-				if len(s.cells) >= 96 {
+				active = append(active, [2]float64{fx, fy})
+			}
+			s.trackFireCells(active, tick)
+		}
+
+		// Smoke voxel streams - see smokevoxels.go. Only the bytes the log
+		// grew by are read: it is append-only and up to 3072 entries long.
+		for id, s := range c.pendingSmokes {
+			ent := gs.Entities()[id]
+			if ent == nil {
+				continue
+			}
+			upd, ok := ent.PropertyValue("m_nVoxelUpdate")
+			if !ok || anyToInt(upd.Any) == s.voxels.lastUpd {
+				continue
+			}
+			s.voxels.lastUpd = anyToInt(upd.Any)
+			sz, ok := ent.PropertyValue("m_nVoxelFrameDataSize")
+			if !ok {
+				continue
+			}
+			size := anyToInt(sz.Any)
+			var grown []byte
+			for i := len(s.voxels.buf); i < size; i++ {
+				v, ok := ent.PropertyValue(fmt.Sprintf("m_VoxelFrameData.%04d", i))
+				if !ok {
 					break
 				}
+				grown = append(grown, byte(anyToInt(v.Any)))
 			}
+			s.voxels.append(grown, tick)
 		}
 
 		// Player snapshots
@@ -1352,6 +1485,7 @@ func (c *collector) trimPreMatchRounds() int {
 	c.items = trimRows(c.items, start, dropped, func(i *DroppedItem) (*int, *int) { return &i.Tick, nil })
 	c.smokes = trimRows(c.smokes, start, dropped, func(sm *SmokeEvent) (*int, *int) { return &sm.StartTick, nil })
 	c.infernos = trimRows(c.infernos, start, dropped, func(sm *SmokeEvent) (*int, *int) { return &sm.StartTick, nil })
+	c.fizzles.rows = trimRows(c.fizzles.rows, start, dropped, func(f *Fizzle) (*int, *int) { return &f.Tick, nil })
 
 	for tick := range c.tickData {
 		if tick < start {
@@ -1569,7 +1703,7 @@ func trimTrailingDigits(candidate string, minLen int) string {
 
 // readDemoMeta scans the first 4 KB of the .dem file for the map name and
 // game mode. CS2 PBDEMS2 demos embed plaintext server/map info near the start.
-func readDemoMeta(demoPath string) (mapName, mode string) {
+func readDemoMeta(demoPath string) (mapName, mode, server string) {
 	mode = "mm"
 	mapName = "unknown"
 
@@ -1590,7 +1724,28 @@ func readDemoMeta(demoPath string) (mapName, mode string) {
 	if m := modeFromHeader(content); m != "" {
 		mode = m
 	}
+	server = serverFromHeader(content)
 	return
+}
+
+// serverFromHeader says who ran the server: "valve", "faceit" or "other"
+// (ESL, other leagues, community servers). The Overwatch baselines band an
+// unranked player by it, because a FACEIT or league player has no rank in
+// the demo and must not share a pool with unranked Valve matchmaking.
+//
+// "valve" matches the server name ("Valve Counter-Strike 2 eu_west Server
+// (…)"), never a bare "valve": every header in this repo's corpus also
+// carries a "valve_demo_2" stamp, which a FACEIT or ESL demo would carry too.
+// FACEIT is tested first for the reason modeFromHeader gives.
+func serverFromHeader(content string) string {
+	lower := strings.ToLower(content)
+	switch {
+	case strings.Contains(lower, "faceit"):
+		return "faceit"
+	case strings.Contains(lower, "valve counter-strike"):
+		return "valve"
+	}
+	return "other"
 }
 
 // modeFromHeader reads the mode out of a demo header's server name, the one
@@ -1764,6 +1919,7 @@ func main() {
 		col.smokes = append(col.smokes, SmokeEvent{
 			StartTick: s.startTick, EndTick: s.startTick + smokeDuration,
 			X: s.x, Y: s.y, ThrowerName: s.thrower,
+			Voxels: s.voxels.footprint(s.startTick),
 		})
 		delete(col.pendingSmokes, id)
 	}
@@ -1862,6 +2018,9 @@ func main() {
 	if col.infernos == nil {
 		col.infernos = []SmokeEvent{}
 	}
+	if col.fizzles.rows == nil {
+		col.fizzles.rows = []Fizzle{}
+	}
 	if col.flashes == nil {
 		col.flashes = []GrenadeDetonate{}
 	}
@@ -1897,7 +2056,7 @@ func main() {
 		return ranks[i].Rank > ranks[j].Rank
 	})
 
-	mapName, mode := readDemoMeta(*demoPath)
+	mapName, mode, server := readDemoMeta(*demoPath)
 	timestamp := extractTimestamp(*demoPath)
 
 	out := MatchOutput{
@@ -1910,8 +2069,10 @@ func main() {
 		Flashes: col.flashes, HE: col.he,
 		Grenades: col.grenades, Bomb: col.bomb,
 		Items:         col.items,
+		Fizzles:       col.fizzles.rows,
 		Ranks:         ranks,
 		FaceitMatchID: faceitMatchID(*demoPath),
+		Server:        server,
 	}
 
 	reportProgress("encode", 0)

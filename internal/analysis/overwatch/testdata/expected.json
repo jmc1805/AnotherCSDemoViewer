@@ -1,0 +1,201 @@
+{
+"ok": true,
+"match": "fixture_match",
+"min_kills": 15,
+"n_labeled_cheaters": 0,
+"n_labeled_pros": 0,
+"is_pro_match": false,
+"n_cheat_players": 0,
+"players": [
+{
+"steam_id": "P1",
+"name": "Alice",
+"rank": 12,
+"rank_type": 12,
+"band": "mm_mg",
+"kills": 20,
+"level": "elevated",
+"composite_z": 6.0,
+"composite_z_shrunk": 4.79,
+"features": [
+{
+"key": "hs_rate",
+"label": "Headshot %",
+"group": "incon",
+"desc": "Share of this player's kills that were headshots. Elevated when a player lands headshots far more often than same-rank peers.",
+"direction": "high",
+"fmt": "pct",
+"value": 90.0,
+"percentile": 98.1,
+"n_baseline": 26,
+"peer_z": null,
+"cheat_percentile": null,
+"n_cheat_baseline": 0,
+"n_events": 20,
+"pooled": null
+},
+{
+"key": "occl_track_rate",
+"label": "Occluded-enemy tracking %",
+"group": "info",
+"desc": "How often the crosshair tracks an enemy's position while no teammate has spotted that enemy yet - a proxy for wallhack-style information advantage, since there's no legitimate way to know exactly where an unspotted enemy is.",
+"direction": "high",
+"fmt": "pct",
+"value": 2.3,
+"percentile": null,
+"n_baseline": 1,
+"peer_z": null,
+"cheat_percentile": null,
+"n_cheat_baseline": 0,
+"n_events": 2200,
+"pooled": null
+},
+{
+"key": "occl_streaks",
+"label": "Occluded tracking streaks",
+"group": "info",
+"desc": "Number of sustained tracking streaks on unspotted enemies (see Occluded-enemy tracking %) - repeated streaks are stronger evidence than a single one.",
+"direction": "high",
+"fmt": "raw",
+"value": 1,
+"percentile": null,
+"n_baseline": 1,
+"peer_z": null,
+"cheat_percentile": null,
+"n_cheat_baseline": 0,
+"n_events": 1,
+"pooled": null
+},
+{
+"key": "smoke_kill_rate",
+"label": "Through-smoke kill %",
+"group": "info",
+"desc": "Share of kills landed on enemies obscured by smoke. Occasional through-smoke kills are normal; a high rate across many kills is unusual.",
+"direction": "high",
+"fmt": "pct",
+"value": 25.0,
+"percentile": 98.1,
+"n_baseline": 26,
+"peer_z": null,
+"cheat_percentile": null,
+"n_cheat_baseline": 0,
+"n_events": 20,
+"pooled": null
+},
+{
+"key": "wallbang_rate",
+"label": "Wallbang kill %",
+"group": "info",
+"desc": "Share of kills landed by shooting through a wall or other solid object. Occasional wallbangs are normal play; a high rate is unusual.",
+"direction": "high",
+"fmt": "pct",
+"value": 10.0,
+"percentile": 98.1,
+"n_baseline": 26,
+"peer_z": null,
+"cheat_percentile": null,
+"n_cheat_baseline": 0,
+"n_events": 20,
+"pooled": null
+},
+{
+"key": "blind_kill_rate",
+"label": "Kills while flashed %",
+"group": "info",
+"desc": "Share of kills the player landed while flashed themselves. Occasional flashed kills happen from muscle memory; a high rate is unusual.",
+"direction": "high",
+"fmt": "pct",
+"value": 10.0,
+"percentile": 98.1,
+"n_baseline": 26,
+"peer_z": null,
+"cheat_percentile": null,
+"n_cheat_baseline": 0,
+"n_events": 20,
+"pooled": null
+}
+],
+"moments": [
+{
+"tick": 1000,
+"round": 1,
+"start_tick": 776,
+"end_tick": 1032,
+"label": "Kill (AK-47)",
+"detail": "through smoke, wallbang, while flashed, HS"
+},
+{
+"tick": 1300,
+"round": 2,
+"start_tick": 1076,
+"end_tick": 1332,
+"label": "Kill (AK-47)",
+"detail": "through smoke, wallbang, while flashed, HS"
+},
+{
+"tick": 1600,
+"round": 3,
+"start_tick": 2000,
+"end_tick": 1632,
+"label": "Kill (AK-47)",
+"detail": "through smoke, HS"
+},
+{
+"tick": 1900,
+"round": 4,
+"start_tick": 3000,
+"end_tick": 1932,
+"label": "Kill (AK-47)",
+"detail": "through smoke, HS"
+},
+{
+"tick": 2200,
+"round": 5,
+"start_tick": 4000,
+"end_tick": 2232,
+"label": "Kill (AK-47)",
+"detail": "through smoke, HS"
+},
+{
+"tick": 500,
+"round": null,
+"start_tick": 500,
+"end_tick": 564,
+"label": "Tracked unspotted enemy",
+"detail": "Bob \u00b7 64 ticks at 2.3\u00b0 mean offset"
+}
+]
+},
+{
+"steam_id": "P2",
+"name": "Bob",
+"rank": 0,
+"rank_type": 0,
+"band": "unbanded",
+"kills": 0,
+"level": "insufficient",
+"composite_z": 0.0,
+"composite_z_shrunk": 0.0,
+"features": [
+{
+"key": "dumb_deaths",
+"label": "Deaths w/o damaging killer %",
+"group": "incon",
+"desc": "Share of deaths where the player never damaged their killer at all that round - a context feature, not suspicious by itself.",
+"direction": "high",
+"fmt": "pct",
+"value": 100.0,
+"percentile": null,
+"n_baseline": 1,
+"peer_z": null,
+"cheat_percentile": null,
+"n_cheat_baseline": 0,
+"n_events": 20,
+"pooled": null
+}
+],
+"moments": []
+}
+],
+"baseline_note": "Baselines built from 26 analyzed match(es). Percentiles are weak below ~10 matches - analyze more demos to sharpen them. Indicators are evidence for review, never a verdict: single-match samples are small and legit players hit outliers too."
+}

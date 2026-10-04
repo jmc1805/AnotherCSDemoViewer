@@ -88,9 +88,14 @@
            shorter panel and more scrolling inside it. Flex hands the map
            whatever the sidebar does not take; 860px is only a ceiling. */
         .map-col { flex: 1 1 auto; min-width: 0; max-width: 860px; }
-        /* Map panel - same .panel card treatment as Rounds/Player/Display below,
-           for visual consistency as one of 4 peer panels. */
-        .map-col .panel { display: block; }
+        /* No card behind the map. The .panel box used to frame the canvas with
+           14px of padding and a border, which drew a box around a canvas that
+           already has its own edge and radius, and cost the map 30px of width.
+           The canvas now fills the column itself. */
+        .map-col .panel {
+            display: block; background: none; border: 0; padding: 0;
+            border-radius: 0; overflow: visible;
+        }
         #map-wrap { position: relative; }
         canvas {
             display: block; border: 1px solid var(--border-soft); background: var(--bg);
@@ -259,7 +264,15 @@
 
         /* Per-match additive round filters (T1/T2 CT/T-wins) - persistent
            checkbox state (select-all semantics), not momentary chip actions. */
-        .rfilters { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-bottom: 8px; font-size: 10px; }
+        .rfilters { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; font-size: 10px; }
+        /* One line per team, on the team's fixed-identity rule (Team 1 =
+           first-half CT = blue), naming who the team was. */
+        .rfilter-team { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px;
+                        border-left: 2px solid var(--border); padding-left: 7px; }
+        .rfilter-team.ct { border-left-color: var(--ct); }
+        .rfilter-team.t  { border-left-color: var(--t); }
+        .rfilter-who { color: var(--text-dim); min-width: 0; overflow: hidden; text-overflow: ellipsis;
+                       white-space: nowrap; flex: 1 1 10em; }
 
         /* Round grid - icon-forward: win-condition icon dominant, round number a
            corner badge, winner side a colored top bar + small corner letter
@@ -368,6 +381,11 @@
         .tg:hover { border-color: var(--accent); }
         .tg.active { background: var(--accent); border-color: var(--accent); color: var(--bg); }
         .tg.off { opacity: .4; }
+        /* Options that only mean something with a playhead. Density view has
+           none, so they are shown as unavailable rather than silently doing
+           nothing (multi.js syncViewOnly). */
+        .toggle-row.pb-only.na { opacity: .35; pointer-events: none; }
+        .toggle-row.pb-only.na .tlabel::after { content: ' · playback only'; text-transform: none; letter-spacing: 0; }
         .chk-inline { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
         .hud-range { flex: 1; min-width: 90px; accent-color: var(--accent); }
         .hud-val { font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); min-width: 3.2em; text-align: right; }
@@ -417,6 +435,78 @@
             flex: 1; min-width: 140px;
         }
         .rail-scope { font-family: var(--font-ui); font-size: 9px; color: var(--dim); }
+        /* ── Flow strip ──────────────────────────────────────────────────────
+           Steps 2-4 of the page's flow, under the scope bar (step 1). Each
+           shows its live value; the one waiting on the user is `.next`. The
+           point is the arrow between Results and On the map: a query never
+           draws anything by itself, and that is what users could not see. */
+        .flow-num {
+            display: inline-flex; align-items: center; justify-content: center;
+            flex: 0 0 auto; width: 16px; height: 16px; border-radius: var(--radius-pill);
+            background: var(--elev); color: var(--text-dim);
+            font-family: var(--font-ui); font-size: 10px; font-weight: 700; line-height: 1;
+        }
+        .flow {
+            display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+            width: 100%; max-width: 1320px; padding: 0 12px; margin: 0 0 8px;
+        }
+        .flow-step {
+            display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%;
+            padding: 5px 10px; background: var(--surface); border: 1px solid var(--border-soft);
+            border-radius: var(--radius-md); cursor: pointer; color: var(--text-dim);
+            font-family: var(--font-ui); font-size: 11px; text-align: left;
+        }
+        .flow-step:hover { border-color: var(--accent); }
+        .flow-k { font-size: 9px; letter-spacing: 2px; text-transform: uppercase; color: var(--dim); white-space: nowrap; }
+        .flow-v { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+        .flow-step.done .flow-num { background: var(--accent); color: var(--bg); }
+        .flow-step.warn .flow-v { color: var(--dim); }
+        .flow-step.next { border-color: var(--gold); }
+        .flow-step.next .flow-num { background: var(--gold); color: var(--bg); }
+        .flow-step.next .flow-v { color: var(--gold); }
+        .flow-step.pulse { animation: flow-pulse 1.1s ease-out 2; }
+        @keyframes flow-pulse {
+            0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--gold) 70%, transparent); }
+            100% { box-shadow: 0 0 0 10px transparent; }
+        }
+        @media (prefers-reduced-motion: reduce) { .flow-step.pulse { animation: none; } }
+        .flow-arrow { color: var(--dimmer); font-size: 12px; }
+        .scope-bar .flow-num { margin-right: -4px; }
+
+        /* One line under a tab's title saying what that tab changes - the
+           question (Find) or the map (the rest). */
+        .tab-caption {
+            flex: 0 0 auto; font-family: var(--font-ui); font-size: 10px;
+            color: var(--dimmer); margin: -4px 0 8px; line-height: 1.35;
+        }
+        .q-jump { color: var(--accent); text-decoration: none; margin-left: 4px; white-space: nowrap; }
+        .q-jump:hover { text-decoration: underline; }
+        .q-jump:empty { display: none; }
+        .tab-n {
+            font-size: 9px; letter-spacing: 0; padding: 0 5px; margin-left: 2px;
+            border-radius: var(--radius-pill); background: var(--accent); color: var(--bg);
+        }
+        .tab-n:empty { display: none; }
+        /* Landing state of the Find tab: nothing filtered yet, so the presets
+           are the obvious first move. */
+        .q-start { display: none; font-family: var(--font-ui); font-size: 11px; color: var(--text); margin-bottom: 5px; }
+        #side-tab-find.q-landing .q-start { display: block; }
+
+        /* Card over an empty map. Below #loading in stacking order. */
+        .map-empty {
+            position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+            padding: 16px; border-radius: var(--radius-lg);
+            background: color-mix(in srgb, var(--bg) 55%, transparent);
+        }
+        .me-card {
+            max-width: min(440px, 100%); padding: 16px 18px; background: var(--panel);
+            border-radius: var(--radius-md); font-family: var(--font-ui);
+        }
+        .me-h { font-size: 15px; font-weight: 700; color: var(--text); margin-bottom: 6px; }
+        .me-t { font-size: 12px; color: var(--text-dim); line-height: 1.45; margin: 0 0 12px; }
+        .me-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+        .me-actions .me-primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+
         /* The way back from a narrowed rail. */
         .match-more {
             font-family: var(--font-ui); font-size: 10px; color: var(--dim);
@@ -474,6 +564,19 @@
             color: var(--text-dim); border-radius: var(--radius-sm); cursor: pointer;
         }
         .q-preset:hover { color: var(--accent); border-color: var(--accent); }
+        /* Featured presets only, until "+ N more" expands the rest in place.
+           `display: contents` keeps the extras flowing in the same wrap. */
+        .q-presets-extra { display: none; }
+        .q-presets.expanded .q-presets-extra { display: contents; }
+        .q-preset-more, .q-more-toggle {
+            font-family: var(--font-ui); font-size: 10px; padding: 3px 7px;
+            border: 1px dashed var(--border); background: transparent;
+            color: var(--dim); border-radius: var(--radius-sm); cursor: pointer;
+        }
+        .q-preset-more:hover, .q-more-toggle:hover { color: var(--accent); border-color: var(--accent); }
+        /* Facet groups and the player picker reuse the presets' toggle, a
+           notch smaller to sit in a row of 9-10px chips. */
+        .q-more-toggle { font-size: 9px; padding: 2px 6px; align-self: center; }
         /* Active conditions - the only place you can see, and undo, one piece
            of what is currently being asked. */
         .q-active { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -593,6 +696,8 @@
             border: 1px solid var(--border); border-radius: var(--radius-sm);
             padding: 2px 6px; cursor: pointer; white-space: nowrap;
         }
+        .q-pick-n { color: var(--dim); font-size: 9px; margin-left: 4px; }
+        .q-pick.on .q-pick-n { color: var(--bg); }
         .q-pick:hover { border-color: var(--accent); color: var(--accent); }
         .q-pick.on { border-color: var(--accent); background: var(--accent); color: var(--bg); }
         .q-pick.neg {
@@ -709,6 +814,14 @@
         .q-hist-bars { display: flex; align-items: flex-end; gap: 1px; height: 64px; }
         .q-hist-bars i { flex: 1; background: color-mix(in srgb, var(--accent) 55%, transparent); min-height: 1px; }
         .q-hist-bars i:hover { background: var(--accent); }
+        /* Click or drag the bars to filter by time (analyser.js histogram). */
+        .q-hist-bars { cursor: pointer; user-select: none; touch-action: none; }
+        .q-hist-bars.has-sel i { opacity: .35; }
+        .q-hist-bars i.on { background: var(--accent); opacity: 1; }
+        .q-hist-bars i.pre { background: var(--gold); opacity: 1; }
+        .q-hist-title { display: flex; align-items: center; gap: 8px; }
+        .q-hist-hint { font-size: 9px; letter-spacing: 0; text-transform: none; color: var(--dimmer); }
+        .q-hist-clear { letter-spacing: 0; text-transform: none; }
         .q-hist-axis { display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 10px; color: var(--dim); margin-top: 3px; }
         #q-results { display: flex; flex-direction: column; gap: 4px; }
         #q-results.q-busy { opacity: .5; }
@@ -732,14 +845,107 @@
 
         /* Playback */
         #controls-wrap { width: 100%; max-width: 1320px; margin-top: 12px; margin-bottom: 28px; padding: 0 12px; }
-        #timeline-wrap { position: relative; height: 18px; margin-bottom: 10px; }
-        #timeline { position: absolute; top: 4px; left: 0; width: 100%; height: 4px; -webkit-appearance: none; background: transparent; outline: none; cursor: pointer; z-index: 2; }
-        #timeline::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; background: var(--accent); border-radius: 50%; cursor: pointer; border: 2px solid var(--bg); }
-        /* Density window FROM handle - overlaid on the same track; only its thumb takes clicks */
-        #timelineA { position: absolute; top: 4px; left: 0; width: 100%; height: 4px; -webkit-appearance: none; background: transparent; outline: none; z-index: 3; pointer-events: none; }
-        #timelineA::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; background: var(--t); border-radius: 50%; cursor: pointer; border: 2px solid var(--bg); pointer-events: auto; }
-        #timelineA::-moz-range-thumb { width: 14px; height: 14px; background: var(--t); border-radius: 50%; cursor: pointer; border: 2px solid var(--bg); pointer-events: auto; }
-        #timeline-track { position: absolute; top: 4px; left: 0; right: 0; height: 4px; background: var(--border); border-radius: var(--radius-pill); }
+        /* ── Timeline: a band, not a line ─────────────────────────────────────
+           Same design as the replayer's (index.html), round-relative: the
+           rounds on the map are overlaid, not played in sequence, so where
+           the replayer has round blocks this band has time gridlines. The
+           played part is lifted (Density: the chosen window), both sliders
+           cover the full height with a line for a thumb, and the moment
+           markers stand in the band below the gridline labels.
+
+           THE INSET SCALE. A range thumb's centre travels from half a thumb in
+           to half a thumb short of the end, never edge to edge. The thumb is a
+           4px line, so everything positioned on the bar - markers, gridlines,
+           the played overlay - uses `2px + (100% - 4px) * p`, or a marker at
+           0:00 would sit beside where clicking it puts the playhead. */
+        #timeline-wrap { position: relative; height: 40px; margin-bottom: 10px; }
+        #timeline-track {
+            position: absolute; inset: 0; z-index: 0;
+            background: var(--surface); border: 1px solid var(--border-soft);
+            border-radius: var(--radius-sm);
+        }
+        #timeline-grid { position: absolute; inset: 0; z-index: 1; pointer-events: none; overflow: hidden; }
+        .tl-grid {
+            position: absolute; top: 0; bottom: 0; width: 1px;
+            left: calc(2px + (100% - 4px) * var(--p));
+            background: var(--border-soft);
+        }
+        .tl-grid span {
+            position: absolute; top: 2px; left: 3px;
+            font-family: var(--font-mono); font-size: 9px; line-height: 10px; color: var(--dim);
+        }
+        #timeline-played {
+            position: absolute; top: 0; bottom: 0; z-index: 2; pointer-events: none;
+            background: color-mix(in srgb, var(--accent) 9%, transparent);
+            box-shadow: inset 0 -2px 0 var(--accent);
+        }
+        #timeline, #timelineA {
+            position: absolute; inset: 0; width: 100%; height: 100%; margin: 0;
+            -webkit-appearance: none; appearance: none; background: transparent; outline: none;
+        }
+        #timeline  { z-index: 3; cursor: pointer; }
+        /* Density window FROM handle - on the same band; only its thumb takes clicks. */
+        #timelineA { z-index: 4; pointer-events: none; }
+        #timeline::-webkit-slider-runnable-track, #timelineA::-webkit-slider-runnable-track { height: 40px; background: transparent; }
+        #timeline::-moz-range-track, #timelineA::-moz-range-track { height: 40px; background: transparent; }
+        #timeline::-webkit-slider-thumb {
+            -webkit-appearance: none; width: 4px; height: 40px; border: none; border-radius: var(--radius-xs);
+            background: var(--accent); cursor: ew-resize; box-shadow: 0 0 0 1px var(--bg), 0 0 8px var(--accent);
+        }
+        #timeline::-moz-range-thumb {
+            width: 4px; height: 40px; border: none; border-radius: var(--radius-xs);
+            background: var(--accent); cursor: ew-resize; box-shadow: 0 0 0 1px var(--bg), 0 0 8px var(--accent);
+        }
+        #timelineA::-webkit-slider-thumb {
+            -webkit-appearance: none; width: 4px; height: 40px; border: none; border-radius: var(--radius-xs);
+            background: var(--t); cursor: ew-resize; pointer-events: auto; box-shadow: 0 0 0 1px var(--bg);
+        }
+        #timelineA::-moz-range-thumb {
+            width: 4px; height: 40px; border: none; border-radius: var(--radius-xs);
+            background: var(--t); cursor: ew-resize; pointer-events: auto; box-shadow: 0 0 0 1px var(--bg);
+        }
+        #timeline:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--text), 0 0 8px var(--accent); }
+        /* Moment markers - above both sliders so a marker takes its own click;
+           each is a 3px bar in a 9px hit area, so the rest of the band still
+           drags. They start below the gridline labels. */
+        #timeline-marks { position: absolute; inset: 0; pointer-events: none; z-index: 5; overflow: hidden; }
+        .tl-mark {
+            position: absolute; top: 13px; bottom: 3px; width: 9px; padding: 0;
+            left: calc(2px + (100% - 4px) * var(--p) - 4.5px);
+            background: none; border: none; cursor: pointer; pointer-events: auto;
+        }
+        .tl-mark::before {
+            content: ''; position: absolute; left: 3px; top: 0; width: 3px; height: 100%;
+            background: var(--c); border-radius: var(--radius-xs);
+            box-shadow: 0 0 0 1px var(--bg);
+        }
+        .tl-mark:hover::before { left: 2px; width: 5px; }
+        .tl-legend {
+            display: flex; flex-wrap: wrap; gap: 4px 14px; margin: -4px 0 10px;
+            font-family: var(--font-ui); font-size: 11px; color: var(--text-dim);
+        }
+        .tl-legend:empty { display: none; }
+        /* Each legend entry is a toggle for its markers. */
+        .tl-leg {
+            display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+            padding: 1px 4px; margin: 0 -4px; background: none; border: 1px solid transparent;
+            border-radius: var(--radius-sm); color: inherit; font: inherit; cursor: pointer;
+        }
+        .tl-leg:hover { border-color: var(--border); }
+        .tl-leg b { font-weight: 400; color: var(--dim); }
+        .tl-leg.off { color: var(--dimmer); text-decoration: line-through; }
+        .tl-leg.off .tl-leg-dot { opacity: .3; }
+        .tl-leg-more { color: var(--dim); }
+        /* "Colour by" switch - what a marker's colour means. */
+        .tl-by { display: inline-flex; align-items: center; gap: 2px; color: var(--dim); margin-right: 4px; }
+        .tl-by-btn {
+            margin-left: 4px; padding: 1px 7px; background: none; border: 1px solid var(--border);
+            border-radius: var(--radius-sm); color: var(--text-dim); font: inherit; cursor: pointer;
+        }
+        .tl-by-btn + .tl-by-btn { margin-left: 0; border-left-width: 0; }
+        .tl-by-btn:hover { color: var(--text); }
+        .tl-by-btn.on { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+        .tl-leg-dot { width: 3px; height: 11px; border-radius: var(--radius-xs); background: var(--c); }
         .controls-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
         button.ctl {
             background: var(--panel); border: 1px solid var(--border); color: var(--text);
@@ -849,18 +1055,49 @@
     </div>
 </header>
 
+<!-- The page's flow, stated. Four parts users could not connect: which
+     matches (1), what to find (2), the results it gives (3) and what is on the
+     map (4). A query never touches the map by itself - rounds get there only
+     through an overlay - so the strip says so live. See analyserflow.logic.js. -->
 <section id="scope-bar" class="scope-bar">
-    <span class="sb-label">Analysing</span>
+    <span class="flow-num">1</span>
+    <span class="sb-label" title="Which matches the question AND the map draw from">Matches</span>
     <div class="sb-segs" id="sb-segs"></div>
     <select class="sb-map" id="sb-map" style="display:none"></select>
     <span class="sb-what" id="sb-what"></span>
 </section>
+<nav id="flow" class="flow" aria-label="How this page works">
+    <button type="button" class="flow-step" data-flow="find">
+        <span class="flow-num">2</span><span class="flow-k">Find</span><span class="flow-v" id="flow-find">-</span>
+    </button>
+    <span class="flow-arrow" aria-hidden="true">→</span>
+    <button type="button" class="flow-step" data-flow="results">
+        <span class="flow-num">3</span><span class="flow-k">Results</span><span class="flow-v" id="flow-results">-</span>
+    </button>
+    <span class="flow-arrow" aria-hidden="true">→</span>
+    <button type="button" class="flow-step" data-flow="map">
+        <span class="flow-num">4</span><span class="flow-k">On the map</span><span class="flow-v" id="flow-map">-</span>
+    </button>
+</nav>
 
 <div class="main-layout">
     <div class="map-col">
         <div class="panel">
             <div id="map-wrap">
                 <canvas id="mapCanvas" width="1024" height="1024"></canvas>
+                <!-- HTML, not canvas text: it has to hold buttons. Shown by
+                     multi.js whenever nothing is drawn (no rounds, no heatmap). -->
+                <div id="map-empty" class="map-empty" style="display:none">
+                    <div class="me-card">
+                        <div class="me-h">Nothing on the map yet</div>
+                        <p class="me-t" id="map-empty-text"></p>
+                        <div class="me-actions">
+                            <button type="button" class="tg me-primary" id="me-overlay" style="display:none"></button>
+                            <button type="button" class="tg" id="me-heat" style="display:none">🔥 Paint them as a heatmap</button>
+                            <button type="button" class="tg" id="me-rounds">Pick rounds by hand →</button>
+                        </div>
+                    </div>
+                </div>
                 <div id="loading">Loading…</div>
             </div>
             <div id="heat-legend" class="heat-legend"></div>
@@ -870,9 +1107,9 @@
     <div id="side">
         <div class="panel">
             <div class="tab-bar">
-                <button class="tab-btn active" data-side-tab="find">Find</button>
-                <button class="tab-btn" data-side-tab="rounds">Rounds</button>
-                <button class="tab-btn" data-side-tab="player">Player</button>
+                <button class="tab-btn active" data-side-tab="find" title="Ask a question - fills the results list">Find</button>
+                <button class="tab-btn" data-side-tab="rounds" title="Which rounds are drawn on the map">Map rounds <span class="tab-n" id="tab-rounds-n"></span></button>
+                <button class="tab-btn" data-side-tab="player" title="Which players are drawn on the map">Map players</button>
                 <button class="tab-btn" data-side-tab="display">Display</button>
             </div>
 
@@ -881,6 +1118,8 @@
                     <span id="q-summary">kills</span>
                     <span class="mini" id="btnClearQuery" style="display:none">Clear</span>
                 </div>
+                <div class="tab-caption">Filters the results list · doesn't change the map
+                    <a class="q-jump" id="q-jump" href="#results-wrap"></a></div>
                 <div class="q-fixed">
                     <div class="q-row">
                         <select id="q-unit" title="What one result row is"></select>
@@ -891,6 +1130,7 @@
                             <option value="t_into_round">earliest in the round</option>
                         </select>
                     </div>
+                    <div class="q-start" id="q-start">Start with a question:</div>
                     <div class="q-presets-row">
                         <div id="q-presets" class="q-presets"></div>
                         <button type="button" id="q-any" class="q-any"
@@ -927,6 +1167,7 @@
                     <span class="rail-scope" id="rail-scope"></span>
                     <span class="mini" id="btnClearRounds">Clear all</span>
                 </div>
+                <div class="tab-caption">What's drawn on the map · independent of Find</div>
                 <div class="panel-body" id="rounds-body">
                     <div id="match-sections"></div>
                 </div>
@@ -939,14 +1180,16 @@
                     <span class="mini-group">
                         <span class="mini" id="btnAllPlayers">All</span>
                         <span class="mini" id="btnNoPlayers">None</span>
+                        <span class="mini" id="btnClearFocus" style="display:none" title="Turn every ◎ spotlight off and keep everyone on the map">Clear spotlight</span>
                     </span>
                 </div>
+                <div class="tab-caption">Who is drawn on the map · independent of Find</div>
                 <input type="text" class="player-search" id="player-search"
                        placeholder="Filter players… (Enter adds all matching)" autocomplete="off">
                 <div class="panel-body" id="player-body">
                     <div id="player-groups"></div>
                 </div>
-                <div class="hint">Checkbox / name - show on map &nbsp;·&nbsp; ◎ - spotlight (dims everyone else, additive) &nbsp;·&nbsp; 💣 - utility spotlight (additive - toggle multiple players' smokes/flashes/nades)</div>
+                <div class="hint">Checkbox / name - show on map &nbsp;·&nbsp; ◎ - spotlight in every round (dims everyone else) &nbsp;·&nbsp; 💣 - show only these players' utility</div>
             </div>
 
             <div class="tab-panel" id="side-tab-display">
@@ -964,32 +1207,32 @@
                         <button class="tg" data-color="team" title="CT blue / T orange">By Team</button>
                     </div>
 
-                    <div class="toggle-row">
+                    <div class="toggle-row pb-only">
                         <span class="tlabel">Trails</span>
-                        <label class="chk-inline" title="Same short trail as the 2D Replay Viewer (~1.5s)"><input type="checkbox" id="chkTrails"> Show trails</label>
+                        <label class="chk-inline" title="Same short trail behind each player as the 2D Replay Viewer (~1.5s)"><input type="checkbox" id="chkTrails"> Player trails</label>
                     </div>
 
                     <div class="toggle-row">
                         <span class="tlabel">Utility</span>
                         <button class="tg active" data-util="smoke">Smoke</button>
-                        <button class="tg active" data-util="fire">Fire</button>
+                        <button class="tg active" data-util="fire" title="Molotovs and incendiaries burning, and ones that fizzled">Molotov</button>
                         <button class="tg active" data-util="flash">Flash</button>
                         <button class="tg active" data-util="he">HE</button>
-                        <button class="tg active" data-util="nade">Nades</button>
+                        <button class="tg" data-util="nade" title="Grenades in flight. Off by default: the paths are not in the light match file, so switching this on downloads each overlaid match's full file (~28 MB)">Nade paths</button>
                         <button class="tg active" data-util="drops" title="Weapons and utility lying on the ground (needs a re-parsed demo - older matches have no drop data)">Drops</button>
-                        <button class="tg active" data-util="bomb" title="Planted or dropped C4 per round, plus a progress ring while someone is planting or defusing (needs a re-parsed demo)">Bomb</button>
+                        <button class="tg active" data-util="bomb" title="Planted or dropped C4 per round, plus a progress ring while someone is planting or defusing; in Density view, where each plant (filled) and defuse (hollow) happened inside the window (needs a re-parsed demo)">Bomb</button>
                     </div>
 
-                    <div class="toggle-row">
+                    <div class="toggle-row pb-only">
                         <span class="tlabel" title="Size of the in-canvas kill feed. It is drawn at a fixed pixel size onto a 1024x1024 canvas that CSS then scales, so it shrinks relative to the map on a large display - this scales it back up. Shared with the 2D Replay Viewer and remembered between sessions.">HUD</span>
                         <input type="range" id="hud-scale" class="hud-range" min="60" max="200" step="5" value="100">
                         <span id="hud-scale-val" class="hud-val">100%</span>
                     </div>
 
-                    <div class="toggle-row">
+                    <div class="toggle-row pb-only">
                         <span class="tlabel">Names</span>
-                        <button class="tg" data-names="auto" title="Show labels up to ~12 tracks, or always for spotlighted players">Auto</button>
-                        <button class="tg active" data-names="all" title="Always show every visible player's name">All</button>
+                        <button class="tg active" data-names="auto" title="Every name while one round is on the map; with more, your ◎ spotlights keep theirs, and in rounds added from the results so do the players those results name (killer and victim, a multi-kill's victims, whom a flash blinded, …) while their moment plays">Auto</button>
+                        <button class="tg" data-names="all" title="Always show every visible player's name">All</button>
                         <button class="tg" data-names="off" title="Hide all name labels">Off</button>
                     </div>
 
@@ -1003,9 +1246,9 @@
                         <button class="tg" data-layer="lower">Lower</button>
                     </div>
 
-                    <div class="toggle-row">
+                    <div class="toggle-row pb-only">
                         <span class="tlabel">Sound</span>
-                        <label class="chk-inline" title="Circles at the real CS2 hearing range: running ~1100u, unsuppressed gunfire ~4000u, suppressed ~900u, grenade detonations ~3500u, plant/defuse ~1100u"><input type="checkbox" id="chkFootsteps"> Show audibility</label>
+                        <label class="chk-inline" title="How far each sound carries, from CS2's own sound files: running 1100u, gunfire 2869u (suppressed 1400u), grenade detonations 2800u, molotov ignition 3000u, bomb plant 4100u, defuse 2000u. A flat ring is the widest slice of a sphere, and walls take some of it away."><input type="checkbox" id="chkFootsteps"> Show audibility</label>
                     </div>
 
                     <div class="toggle-row">
@@ -1021,9 +1264,17 @@
 <div id="controls-wrap">
     <div id="timeline-wrap">
         <div id="timeline-track"></div>
+        <!-- Time gridlines (multi.js buildTimelineGrid) and the played part. -->
+        <div id="timeline-grid"></div>
+        <div id="timeline-played"></div>
+        <!-- One marker per search moment that put a round on the map
+             (multi.js buildMomentMarks). -->
+        <div id="timeline-marks"></div>
         <input type="range" id="timelineA" min="0" max="0" value="0" step="1" style="display:none">
         <input type="range" id="timeline" min="0" max="0" value="0" step="1">
     </div>
+    <!-- What the marker colours mean: the kinds on the bar, with counts. -->
+    <div id="timeline-legend" class="tl-legend"></div>
     <div class="controls-row">
         <button class="ctl" id="btnPlay">▶ Play</button>
         <button class="ctl" id="btnPause">⏸ Pause</button>
@@ -1061,7 +1312,7 @@
     // Same-map matches offered by the server (newest first) + the entry match.
     // The OFFERED superset: every match on this page's map, entry first. What
     // is actually in SCOPE is window.MULTI_SCOPE - the two are different on
-    // purpose, so widening needs no reload (see app.py's /multi docstring).
+    // purpose, so widening needs no reload (see internal/webserver's /multi handler).
     window.MULTI_MATCHES = {{ matches|tojson }};
     window.MULTI_SCOPE   = {{ scope|tojson }};
     // The map this page was entered on. The analyser scopes its first query to
@@ -1076,10 +1327,10 @@
     new MutationObserver(() => { _clockLabel.textContent = _origTimeLabel.textContent; })
         .observe(_origTimeLabel, { childList: true, characterData: true, subtree: true });
 </script>
-<script src="{{ url_for('static', filename='chunks.logic.js') }}"></script>
-<script src="{{ url_for('static', filename='chunks.js') }}"></script>
 <script src="{{ url_for('static', filename='fmt.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='maps.logic.js') }}"></script>
+<script src="{{ url_for('static', filename='chunks.logic.js') }}"></script>
+<script src="{{ url_for('static', filename='chunks.js') }}"></script>
 <script src="{{ url_for('static', filename='assets.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='assets.js') }}"></script>
 <script src="{{ url_for('static', filename='matchhero.logic.js') }}"></script>
@@ -1091,6 +1342,7 @@
 <script src="{{ url_for('static', filename='momentheat.js') }}"></script>
 <script src="{{ url_for('static', filename='viewport.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='viewport.js') }}"></script>
+<script src="{{ url_for('static', filename='killfeed.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='killfeed.js') }}"></script>
 <script src="{{ url_for('static', filename='utilfx.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='utilfx.js') }}"></script>
@@ -1107,7 +1359,10 @@
 <script src="{{ url_for('static', filename='momentrow.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='momentrow.js') }}"></script>
 <script src="{{ url_for('static', filename='query.logic.js') }}"></script>
+<script src="{{ url_for('static', filename='analyserflow.logic.js') }}"></script>
+<script src="{{ url_for('static', filename='timeline.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='maplayers.logic.js') }}"></script>
+<script src="{{ url_for('static', filename='sound.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='analyser.js') }}"></script>
 <script src="{{ url_for('static', filename='multi.js') }}"></script>
 {% endblock %}

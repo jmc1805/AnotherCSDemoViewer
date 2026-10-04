@@ -12,12 +12,13 @@ answer is not to omit them:
 
   clips        HLAE is a Windows-only injector, so recording is impossible by
                construction. What IS testable - and what actually matters - is
-               that the app degrades gracefully: readiness reports false with a
-               reason, and /clip/record answers with a clean error instead of a
-               500. That is asserted, not skipped.
+               that the app degrades gracefully: /clip/record answers with a
+               clean error instead of a 500, and internal/cliprecord's readiness,
+               cfg and offline-guard tests pass on Linux. Asserted, not skipped.
   watch mode   Launching CS2 needs a GPU, a display and Steam, none of which a
                container has. But the hard part of that feature is the netcon
-               console protocol, and that runs against a stand-in console here.
+               console protocol, and internal/cliprecord's tests drive it against
+               a stand-in console here.
   UI assets    Needs the real game files; runs for real when the driver finds a
                CS2 install to mount, and skips with a reason when it doesn't.
 
@@ -99,9 +100,19 @@ def stage():
         record('FAIL', 'stage', f'{SRC} not mounted')
         return False
     # Copy the source tree, minus the things that are either huge or host-shaped.
-    ignore = shutil.ignore_patterns('.git', 'data', '.venv', '.spike-venv',
-                                    'node_modules', '__pycache__', '*.pyc',
-                                    'bin', 'notebooks')
+    # The runtime/output dirs are skipped at the TOP LEVEL only: ignore_patterns
+    # matches a name at any depth, and 'data' dropped a committed test fixture
+    # (internal/analysis/overwatch/testdata/seed/data) the day this started
+    # running `go test ./...` instead of just ./cmd/....
+    anywhere = shutil.ignore_patterns('.git', 'node_modules', '__pycache__', '*.pyc')
+    top_only = {'data', 'bin', 'dist', 'build', 'venv', '.venv', '.spike-venv',
+                '.desktop-venv', 'notebooks'}
+
+    def ignore(dirpath, names):
+        skipped = set(anywhere(dirpath, names))
+        if os.path.abspath(dirpath) == os.path.abspath(SRC):
+            skipped |= top_only & set(names)
+        return skipped
     if os.path.isdir(APP):
         shutil.rmtree(APP, ignore_errors=True)
     shutil.copytree(SRC, APP, ignore=ignore)
@@ -186,36 +197,45 @@ def test_unit_suites():
            last_line(out) if rc == 0 else out[-1500:])
 
 
-# ── 3. the Go parser ────────────────────────────────────────────────────────
+# ── 3. the Go build and the whole Go suite ──────────────────────────────────
+GO_ENV = {'GOCACHE': '/tmp/gocache', 'GOPATH': '/tmp/gopath', 'GOFLAGS': '-mod=mod'}
+
+
 def test_go():
-    if shutil.which('go') is None:
-        record('SKIP', 'go build + go test', 'no Go toolchain in this image (WITH_GO=0)')
-        return
-    env = {'GOCACHE': '/tmp/gocache', 'GOPATH': '/tmp/gopath', 'GOFLAGS': '-mod=mod'}
-    rc, out = run(['go', 'build', './...'], env=env, timeout=1800)
+    rc, out = run(['go', 'build', './...'], env=GO_ENV, timeout=1800)
     if rc != 0:
         record('FAIL', 'go build ./...', out[-1500:])
         return
-    record('PASS', 'go build ./...', 'parser + overwatch compile on linux/amd64')
-    rc, out = run(['go', 'test', './cmd/...'], env=env, timeout=1800)
-    record('PASS' if rc == 0 else 'FAIL', 'go test ./cmd/...',
-           last_line(out) if rc == 0 else out[-1500:])
+    record('PASS', 'go build ./...', 'every command compiles on linux/amd64')
+    # ./... and not ./cmd/...: until the Python app was retired this ran only the
+    # parser's tests, which is how a Windows path literal in one of them and a
+    # Linux compile error in internal/procutil's survived unnoticed.
+    rc, out = run(['go', 'test', './...'], env=GO_ENV, timeout=2400)
+    packages = sum(1 for l in out.splitlines() if l.startswith('ok '))
+    record('PASS' if rc == 0 else 'FAIL', 'go test ./...',
+           f'{packages} packages' if rc == 0 else out[-1500:])
 
 
 # ── 4. the app boots and every route answers ────────────────────────────────
+SERVER_LABEL = 'the Go server (cmd/server)'
+GO_SERVER_BIN = '/tmp/cs2viewer-server'
+
+
 class Server:
-    """serve.py (waitress - the real production entrypoint, not Flask's dev
-    server) on a free port, so the routes are exercised the way they ship."""
+    """cmd/server, built here, on a free port - the same binary run.sh starts,
+    so the routes are exercised the way they ship."""
 
     def __init__(self):
         self.port = free_port()
         self.proc = None
 
     def __enter__(self):
-        env = {'CS2VIEWER_PORT': str(self.port), 'CS2VIEWER_HOST': '127.0.0.1',
-               'PYTHONUNBUFFERED': '1'}
+        env = {'CS2VIEWER_PORT': str(self.port), 'CS2VIEWER_HOST': '127.0.0.1'}
+        rc, out = run(['go', 'build', '-o', GO_SERVER_BIN, './cmd/server'], env=GO_ENV, timeout=1800)
+        if rc != 0:
+            raise RuntimeError('go build ./cmd/server failed: ' + out[-1500:])
         self.proc = subprocess.Popen(
-            ['python3', 'serve.py'], cwd=APP, env={**os.environ, **env},
+            [GO_SERVER_BIN, '--root', APP], cwd=APP, env={**os.environ, **env},
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             encoding='utf-8', errors='replace')
         self.log = []
@@ -306,7 +326,7 @@ def test_routes(server, match):
     # A real query through the moment engine - the analyser's actual work.
     # Two things about the spec shape, both easy to get wrong: the moment type
     # is chosen with `unit`, NOT a `where` condition (there is no `kind` field),
-    # and a leaf is {f, op, v}. See analysis/query.py's FIELDS/_test_leaf and
+    # and a leaf is {f, op, v}. See internal/analysis/query's Fields and leaf evaluation and
     # the shipped PRESETS, which double as grammar documentation.
     code, body = server.post('/analyser/query',
                              {'unit': 'kill',
@@ -332,8 +352,10 @@ def test_browser():
     except ImportError:
         record('SKIP', 'browser page smoke', 'Playwright not in this image (WITH_BROWSER=0)')
         return
-    rc, out = run(['python3', 'tools/smoke_pages.py'], timeout=1800)
-    record('PASS' if rc == 0 else 'FAIL', 'browser page smoke (950px + 1920px)',
+    # smoke_pages.py builds and starts its OWN cmd/server rather than reusing
+    # the one this run booted (it is also run by hand), so it needs Go's env.
+    rc, out = run(['python3', 'tools/smoke_pages.py'], env=GO_ENV, timeout=1800)
+    record('PASS' if rc == 0 else 'FAIL', f'browser page smoke - {SERVER_LABEL}',
            last_line(out) if rc == 0 else out[-2000:])
 
 
@@ -433,34 +455,25 @@ def _multipart(fields, files):
 
 
 # ── 9. clips - cannot record, must degrade cleanly ──────────────────────────
+# The readiness, cfg-builder and offline-guard checks used to import the Python
+# app's clip_record module. They are internal/cliprecord's own Go tests now,
+# run here by name so each keeps its own line in the report.
+def go_tests(name, pattern, what):
+    rc, out = run(['go', 'test', '-count=1', '-run', pattern, './internal/cliprecord/'],
+                  env=GO_ENV, timeout=900)
+    ok = rc == 0 and 'no tests to run' not in out
+    record('PASS' if ok else 'FAIL', name, what if ok else out[-1500:])
+
+
 def test_clips(server, match):
-    sys.path.insert(0, APP)
-    for mod in ('clip_record', 'paths'):
-        sys.modules.pop(mod, None)
-    os.environ['CS2VIEWER_DATA_DIR'] = os.path.join(APP, 'data')
-    import clip_record
-
-    try:
-        ready = clip_record.settings_ready()
-    except Exception as e:                                   # noqa: BLE001
-        record('FAIL', 'clip readiness degrades gracefully', f'raised {e!r}')
-        return
-    if ready:
-        record('FAIL', 'clip readiness degrades gracefully',
-               'reports READY on Linux, where HLAE cannot run')
-    else:
-        record('PASS', 'clip readiness degrades gracefully',
-               'settings_ready() is False (HLAE is Windows-only) and did not raise')
-
-    # The cfg builders are pure and must work anywhere - they are what a future
-    # Linux/Proton recording path would reuse.
-    try:
-        lines = clip_record.build_seek_cfg_lines(1000, 2000, 'someone', 'clip', '/tmp/frames')
-        clip_record.assert_offline_only(lines)
-        record('PASS', 'clip cfg builders + offline assertion',
-               f'{len(lines)} cfg lines, no online commands')
-    except Exception as e:                                   # noqa: BLE001
-        record('FAIL', 'clip cfg builders + offline assertion', repr(e))
+    go_tests('clip readiness degrades gracefully',
+             '^(TestSettingsReadyRequiresAllPaths|TestKillCS2DegradesGracefullyWhenNotRunning)$',
+             'settings_ready is false without HLAE/ffmpeg, and killing a CS2 that is not running is not an error')
+    go_tests('clip cfg builders + offline assertion',
+             '^(TestBuildInitCfgLines|TestBuildSeekCfgLines|TestCfgLinesNeverConnectOnline|'
+             'TestAssertOfflineOnlyRejectsConnectCommand|TestWriteCfgsRejectsDangerousLines|'
+             'TestForbiddenTokensAreTheSourceList)$',
+             'cfg lines build on Linux and never carry an online command')
 
     # And the route must refuse politely rather than 500.
     if match:
@@ -478,15 +491,8 @@ def test_clips(server, match):
 
 # ── 10. watch mode - cannot launch CS2, but the protocol is testable ────────
 def test_watch(server, match):
-    sys.path.insert(0, APP)
-    import clip_record
-
-    try:
-        ready = clip_record.watch_ready()
-        record('PASS' if not ready else 'FAIL', 'watch readiness degrades gracefully',
-               f'watch_ready() -> {ready} (no runnable CS2 in a container)')
-    except Exception as e:                                   # noqa: BLE001
-        record('FAIL', 'watch readiness degrades gracefully', f'raised {e!r}')
+    go_tests('watch readiness degrades gracefully', '^TestWatchReadyNeedsOnlyCS2$',
+             'watch readiness needs only a CS2 install, and there is none in a container')
 
     if match:
         code, body = server.post('/demo/watch',
@@ -499,73 +505,11 @@ def test_watch(server, match):
         record('PASS' if clean and code < 500 else 'FAIL', '/demo/watch refuses cleanly',
                f'HTTP {code}, {str(body[:160])}')
 
-    # The real functional test: drive netcon_jump against a stand-in console
-    # that speaks what CS2 speaks. This is the part of "go in-game" that is not
-    # about having a GPU, and it exercises the socket path on Linux for real.
-    _netcon_roundtrip()
-
-
-def _netcon_roundtrip():
-    import clip_record
-    received = []
-    srv = socket.socket()
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(('127.0.0.1', 0))
-    port = srv.getsockname()[1]
-    srv.listen(1)
-
-    def fake_cs2():
-        conn, _ = srv.accept()
-        conn.sendall(b'Console initialized.\n' * 50)     # chatter nobody reads
-        buf = b''
-        deadline = time.time() + 60
-        while time.time() < deadline:
-            try:
-                conn.settimeout(5)
-                data = conn.recv(4096)
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            if not data:
-                break
-            buf += data
-            for line in buf.split(b'\n')[:-1]:
-                received.append(line.decode('utf-8', 'replace').strip())
-            buf = buf.split(b'\n')[-1]
-            if any('demo_gototick' in r for r in received):
-                # What the game prints once a seek actually completes; this is
-                # the only thing netcon_jump trusts as proof.
-                conn.sendall(b'Demo Skipping finished at tick 19680\n')
-        try:
-            conn.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        conn.close()
-
-    t = threading.Thread(target=fake_cs2, daemon=True)
-    t.start()
-    try:
-        clip_record.netcon_jump(port, 19680, 'SomePlayer')
-    except Exception as e:                                   # noqa: BLE001
-        record('FAIL', 'netcon jump protocol (stand-in console)', repr(e))
-        srv.close()
-        return
-    t.join(timeout=30)
-    srv.close()
-    joined = ' | '.join(received)
-    got_seek = any('demo_gototick' in r for r in received)
-    got_pov = any('spec_player' in r for r in received)
-    # The POV re-assert must survive the close - the RST-vs-FIN bug this
-    # feature was debugged around (see clip_record's _netcon_close docstring).
-    pov_after_seek = False
-    seek_idx = next((i for i, r in enumerate(received) if 'demo_gototick' in r), None)
-    if seek_idx is not None:
-        pov_after_seek = any('spec_player' in r for r in received[seek_idx:])
-    ok = got_seek and got_pov and pov_after_seek
-    record('PASS' if ok else 'FAIL', 'netcon jump protocol (stand-in console)',
-           f'seek={got_seek} pov={got_pov} pov_re-asserted_after_seek={pov_after_seek} :: '
-           + joined[:200])
+    # The real functional test: the jump driven against a stand-in console that
+    # speaks what CS2 speaks - including the 12x-repeated close race, where the
+    # POV re-assert must survive the close (the RST-vs-FIN bug).
+    go_tests('netcon jump protocol (stand-in console)', '^TestNetcon',
+             'seek confirmed, retries while loading, POV re-assert survives the close (12 repeats)')
 
 
 # ── 11. parse a real demo end-to-end (optional) ─────────────────────────────
@@ -582,7 +526,7 @@ def test_parse_demo():
     if rc != 0:
         record('FAIL', 'parse a real demo', 'parser build failed: ' + out[-800:])
         return
-    # Same argv the app builds in _parse_worker: -out is the master JSON FILE,
+    # Same argv internal/webserver's parse worker builds: -out is the master JSON FILE,
     # -chunks the directory for the v2 tick chunks. Mirroring it exactly is the
     # point - a parse that only works when invoked differently proves nothing.
     outdir = '/tmp/parseout'
@@ -628,13 +572,14 @@ def main():
 
     try:
         with Server() as server:
-            record('PASS', 'app boots under waitress', f'serve.py on :{server.port}')
+            record('PASS', f'app boots under {SERVER_LABEL}',
+                   f'cmd/server on :{server.port}')
             test_routes(server, match)
             test_manual_import(server)
             test_clips(server, match)
             test_watch(server, match)
     except Exception as e:                                   # noqa: BLE001
-        record('FAIL', 'app boots under waitress', repr(e))
+        record('FAIL', f'app boots under {SERVER_LABEL}', repr(e))
 
     test_browser()
     test_parse_demo()

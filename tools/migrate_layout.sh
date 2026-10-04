@@ -50,5 +50,5 @@ if [ "$DRY" = "1" ]; then
   echo "dry run - nothing changed."
 else
   echo "done: $moved moved, $skipped skipped."
-  echo "The app now reads data/ and bin/ (paths.py). Old locations are empty."
+  echo "The app now reads data/ and bin/ (internal/paths). Old locations are empty."
 fi

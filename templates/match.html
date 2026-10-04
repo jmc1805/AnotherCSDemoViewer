@@ -405,6 +405,12 @@
         .ow-level.insufficient { color:var(--dimmer); border-color:var(--border); }
         .ow-level.verified_pro { color:#64b4ff;       border-color:rgba(100,180,255,.45); background:rgba(100,180,255,.08); }
         .ow-label-row { display:flex; align-items:center; gap:5px; }
+        /* Evidence line: the feature FAMILIES behind the level (one trait
+           counts once, however many columns measure it), and caveats such as
+           a result that only exists under the realistic reaction-time model. */
+        .ow-evidence { flex-basis:100%; font-size:11px; color:var(--dim); }
+        .ow-evidence b { color:var(--text); font-weight:600; }
+        .ow-evidence .ow-caveat { display:block; color:var(--dimmer); }
         .ow-lbl-btn { font-family:var(--font-ui); font-size:10px; letter-spacing:1px;
                       padding:3px 8px; border-radius: var(--radius-sm); border:1px solid var(--border);
                       background:transparent; color:var(--dim); cursor:pointer; transition:all .15s; }
@@ -445,6 +451,9 @@
         .ow-feat-label { color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .ow-feat.row-warn  .ow-feat-label,
         .ow-feat.row-alert .ow-feat-label { color:var(--text); }
+        /* Context-only features: shown, never scored - they recede. */
+        .ow-feat.ow-ctx { opacity:.6; }
+        .ow-ctx-tag { font-size:9px; letter-spacing:.5px; text-transform:uppercase; color:var(--dimmer); margin-left:4px; }
         /* Option 3: peer z-score badge on individual feature rows */
         .ow-peer-z { font-size:9px; font-weight:700; margin-left:4px; vertical-align:middle; opacity:.85; }
         .ow-peer-z.pz-warm { color:var(--gold); }
@@ -478,6 +487,24 @@
                      margin-left:6px; background:var(--panel); color:var(--text);
                      border:1px solid var(--border); border-radius: var(--radius-sm); }
         .hl-count { font-family:var(--font-mono); font-size:10px; color:var(--dimmer); margin-left:auto; }
+        /* My clips: the save form above the saved list. */
+        .cc-form { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:4px 0 10px;
+                   font-family:var(--font-ui); font-size:11px; color:var(--dim); }
+        .cc-form label { display:flex; align-items:center; gap:4px; }
+        .cc-form .hl-select { margin-left:0; }
+        .cc-time, .cc-name { font-family:var(--font-ui); font-size:11px; padding:3px 6px;
+                             background:var(--panel); color:var(--text);
+                             border:1px solid var(--border); border-radius: var(--radius-sm); }
+        .cc-time { width:4.5em; }
+        .cc-name { flex:1 1 12em; min-width:8em; }
+        .cc-btn { font-family:var(--font-ui); font-size:11px; padding:3px 10px; cursor:pointer;
+                  background:none; color:var(--dim); border:1px solid var(--border); border-radius: var(--radius-sm); }
+        .cc-btn:hover:not(:disabled) { color:var(--text); border-color:var(--accent); }
+        .cc-btn:disabled { opacity:.5; cursor:default; }
+        .cc-msg { flex-basis:100%; min-height:1.2em; }
+        .cc-msg.cc-err { color:var(--loss); }
+        .cc-empty { font-family:var(--font-ui); font-size:11px; color:var(--dimmer); margin:2px 0 6px; }
+        .cc-hl-title { margin-top:22px; }
         /* .hl-item / .hl-type: static/momentrow.css */
         /* .m-player team tinting: static/momentrow.css */
         .hl-more { font-family:var(--font-ui); font-size:10px; color:var(--dim);
@@ -646,7 +673,25 @@
     </div>
 
     <div class="tab-panel" id="tab-highlights">
-        <div class="section-title">Highlights
+        <!-- Custom clips: the user's own windows, saved by name
+             (static/customclips.js; internal/webserver/customclips.go). -->
+        <div class="section-title">My clips
+            <span class="sec-hint">your own windows, saved by name - also cut from the 2D replay's ✂ Clip</span>
+        </div>
+        <form class="cc-form" id="cc-form" autocomplete="off">
+            <label>Round <select id="cc-round" class="hl-select"></select></label>
+            <label title="Seconds since the round went live (freeze time over), as m:ss or seconds">From <input id="cc-from" class="cc-time" placeholder="0:15"></label>
+            <label>To <input id="cc-to" class="cc-time" placeholder="0:30"></label>
+            <label>POV <select id="cc-player" class="hl-select"></select></label>
+            <input id="cc-name" class="cc-name" maxlength="80" placeholder="Name (optional)" aria-label="Clip name">
+            <button type="submit" class="cc-btn" id="cc-save">Save</button>
+            <button type="button" class="cc-btn" id="cc-save-rec" title="Save, then record it in CS2 through HLAE (Settings → Clip Recording)">🎥 Save &amp; record</button>
+            <span class="cc-msg" id="cc-msg"></span>
+        </form>
+        <div id="cc-list" class="ow-moment-list"></div>
+        <div id="cc-empty" class="cc-empty" style="display:none">No saved clips yet. Times count from the moment the round went live; a clip can be 1-120 s.</div>
+
+        <div class="section-title cc-hl-title">Highlights
             <span class="sec-hint">every player's best moments this match, ranked: clutches → multi-kills → impact kills</span>
         </div>
         <div class="hl-filters" id="hl-filters" style="display:none">
@@ -677,6 +722,7 @@
 <script src="{{ url_for('static', filename='match2d.js') }}"></script>
 <script src="{{ url_for('static', filename='utilfx.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='utilfx.js') }}"></script>
+<script src="{{ url_for('static', filename='maplayers.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='viewport.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='viewport.js') }}"></script>
 <script src="{{ url_for('static', filename='instantreplay.js') }}"></script>
@@ -686,6 +732,8 @@
 <script src="{{ url_for('static', filename='momentheat.js') }}"></script>
 <script src="{{ url_for('static', filename='momentrow.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='momentrow.js') }}"></script>
+<script src="{{ url_for('static', filename='clipmark.logic.js') }}"></script>
+<script src="{{ url_for('static', filename='customclips.js') }}"></script>
 <script>
 const matchFile = "{{ match_file }}";
 const TICKRATE  = Match2DLogic.TICKRATE;
@@ -755,7 +803,7 @@ function killAssistHtml(k) {
         const url = Assets.url('equipment', 'flashbang_assist');
         if (url) icon = `<img class="kill-assist-ico" src="${url}" alt="flash assist" title="flash assist">`;
     }
-    return ` <span class="kill-assist">+ ${icon}${k.assister_name}</span>`;
+    return ` <span class="kill-assist">+ ${icon}${nameEsc(k.assister_name)}</span>`;
 }
 function killSuicideIcon() {
     const url = (window.Assets && Assets.available()) ? Assets.url('deathnotice', 'suicide') : null;
@@ -1043,11 +1091,17 @@ let RANKS_BY_NAME = {};
 // (the only place SteamIDs live in the master JSON). Falls back to a plain name
 // when the id is absent (old data). Same outbound link the Overwatch tab uses.
 let STEAM_BY_NAME = {};
+// Player names are Steam display names - arbitrary text from the demo, and a
+// name like <img src=x onerror=...> fits in Steam's 32 characters - so every
+// one goes through the shared escaper before it reaches innerHTML. Declared
+// with `function` so it is usable from anywhere in this script.
+function nameEsc(name) { return FmtLogic.esc(name || '-'); }
+
 function steamName(name) {
-    const safe = name || '-';
+    const safe = nameEsc(name);
     const sid = STEAM_BY_NAME[(name||'').toLowerCase()];
     if (!sid) return safe;
-    return `<a class="steam-link" href="https://steamcommunity.com/profiles/${sid}" target="_blank" rel="noopener" title="Steam profile">${safe}</a>`;
+    return `<a class="steam-link" href="https://steamcommunity.com/profiles/${encodeURIComponent(sid)}" target="_blank" rel="noopener" title="Steam profile">${safe}</a>`;
 }
 
 // Shared with the viewer / multi-round analyser hero band - static/matchhero.logic.js.
@@ -1341,16 +1395,16 @@ function renderKills(kills) {
                 <span class="kill-tick">R${k.round_num??'-'} ${fmtRoundTime(k)}</span>
                 <span class="kill-name">${killSuicideIcon()}</span>
                 <span class="kill-arrow"></span>
-                <span class="kill-name">${k.victim_name||'-'}</span>
+                <span class="kill-name">${nameEsc(k.victim_name)}</span>
                 <span class="kill-weapon"></span>
                 <span class="kill-conditions"></span>
             </div>`;
         }
         return `<div class="kill-row ${i===selectedKillIdx?'selected':''}" data-idx="${i}">
             <span class="kill-tick">R${k.round_num??'-'} ${fmtRoundTime(k)}</span>
-            <span class="kill-name ${aS==='ct'?'ct':'t'}">${k.attacker_name||'-'}${killAssistHtml(k)}</span>
+            <span class="kill-name ${aS==='ct'?'ct':'t'}">${nameEsc(k.attacker_name)}${killAssistHtml(k)}</span>
             <span class="kill-arrow">›</span>
-            <span class="kill-name">${k.victim_name||'-'}</span>
+            <span class="kill-name">${nameEsc(k.victim_name)}</span>
             <span class="kill-weapon">${weaponIconTag(k.weapon)}${fmtWeapon(k.weapon)}</span>
             <span class="kill-conditions">${killConditionChips(k)}</span>
         </div>`;
@@ -1374,8 +1428,8 @@ function fragCaption(k) {
     const vS=(k.victim_side||'').toLowerCase()==='ct'?'ct':'t';
     const hs=k.headshot?' <span class="hs">HS</span>':'';
     return `Round ${k.round_num??'-'} · ${fmtRoundTime(k)} - `
-        + `<span class="${aS}">${k.attacker_name||'-'}</span> › ${weaponIconTag(k.weapon)}${fmtWeapon(k.weapon)}${hs} › `
-        + `<span class="${vS}">${k.victim_name||'-'}</span>`;
+        + `<span class="${aS}">${nameEsc(k.attacker_name)}</span> › ${weaponIconTag(k.weapon)}${fmtWeapon(k.weapon)}${hs} › `
+        + `<span class="${vS}">${nameEsc(k.victim_name)}</span>`;
 }
 
 // Players at the stored tick nearest to (and preferably at/before) the target tick.
@@ -1588,7 +1642,7 @@ function renderDuels() {
     };
 
     let head = `<th class="dl-corner">killer&nbsp;╲&nbsp;victim</th>`;
-    players.forEach((p,j)=> head += `<th class="dl-col ${teamCls(p)} ${j===splitAt?'dl-teamsplit':''}" title="${p}"><span>${short(p)}</span></th>`);
+    players.forEach((p,j)=> head += `<th class="dl-col ${teamCls(p)} ${j===splitAt?'dl-teamsplit':''}" title="${nameEsc(p)}"><span>${nameEsc(short(p))}</span></th>`);
     head += `<th class="dl-tot">Σ K</th>`;
 
     let body = '';
@@ -1600,11 +1654,11 @@ function renderDuels() {
             const cls=self?'dl-self':(total===0?'dl-zero':'dl-hit');
             const pct = total ? Math.round(100*v/total) : null;
             const style=self||pct==null?'':cellStyle(pct);
-            const title=!self&&total?` title="${p} won ${v} of ${total} duels vs ${q} (${pct}%)"`:'';
+            const title=!self&&total?` title="${nameEsc(p)} won ${v} of ${total} duels vs ${nameEsc(q)} (${pct}%)"`:'';
             cells += `<td class="${cls} ${j===splitAt?'dl-teamsplit':''}"${style}${title}>${self?'-':(pct!=null?pct+'%':'')}</td>`;
         });
         cells += `<td class="dl-tot">${rowKills}</td>`;
-        body += `<tr class="${i===splitAt?'dl-teamsplit':''}"><th class="dl-row ${teamCls(p)}" title="${p}">${short(p)}</th>${cells}</tr>`;
+        body += `<tr class="${i===splitAt?'dl-teamsplit':''}"><th class="dl-row ${teamCls(p)}" title="${nameEsc(p)}">${nameEsc(short(p))}</th>${cells}</tr>`;
     });
 
     let foot = `<th class="dl-tot dl-row">Σ D</th>`;
@@ -1864,7 +1918,7 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
         btn.classList.add('active');
         document.getElementById('tab-'+btn.dataset.tab).classList.add('active');
         if (btn.dataset.tab === 'overwatch')        loadOverwatch();
-        else if (btn.dataset.tab === 'highlights')  loadHighlights();
+        else if (btn.dataset.tab === 'highlights')  { loadCustomClips(); loadHighlights(); }
         else if (btn.dataset.tab === 'duels')       renderDuels();
         else if (btn.dataset.tab === 'heatmaps')    initHeatmaps();
     });
@@ -1881,7 +1935,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
 // ── Highlights tab ───────────────────────────────────────────────────────────
 // One flat, priority-ranked list of every player's best moments in this match
-// (clutches → multi-kills → impact kills - analysis/highlights.py's
+// (clutches → multi-kills → impact kills - internal/analysis/highlights'
 // highlight_sort_key, applied across players). Server-computed: the detector is
 // Python with its own unit suite (test/highlights_test.py), and clip_url needs
 // a disk check anyway, so there's nothing to gain from a JS port.
@@ -1893,6 +1947,70 @@ let hlFilter   = { type: 'all', player: 'all' };
 let hlExpanded = false;
 
 const hlEsc = FmtLogic.esc;
+
+// ── My clips (Highlights tab) ────────────────────────────────────────────────
+// The user's own windows: round + "m:ss" since the round went live, a POV
+// from the server's roster, a name. static/customclips.js owns the list (the
+// same one the 2D viewer's ✂ Clip panel adds to); recording is the shared
+// moment row's own record button.
+let ccClips = null;
+function loadCustomClips() {
+    if (ccClips) return;
+    const listEl = document.getElementById('cc-list');
+    const msg = document.getElementById('cc-msg');
+    const say = (text, isErr) => { msg.textContent = text || ''; msg.classList.toggle('cc-err', !!isErr); };
+    ccClips = CustomClips.mount(listEl, {
+        matchFile, idPrefix: 'cc', actions: ['preview', 'record', 'demo', 'viewer', 'delete'],
+        // The rows' Instant Replay reuses the match JSON this page already
+        // has; if the tab opened before it landed, the preview fetches its own.
+        matchData: window.__matchData || null,
+        onChange: rows => { document.getElementById('cc-empty').style.display = rows.length ? 'none' : ''; },
+    });
+    ccClips.load().then(({ roster }) => {
+        const sel = document.getElementById('cc-player');
+        sel.innerHTML = roster.map(n => `<option value="${hlEsc(n)}">${hlEsc(n)}</option>`).join('');
+    }).catch(e => { ccClips = null; say(e.message, true); });
+
+    // Rounds come from the match JSON the page loads at startup; the tab can
+    // open before it lands, so fill the select once it is there.
+    const fillRounds = () => {
+        const rounds = (window.__matchData && window.__matchData.rounds) || null;
+        if (!rounds) { setTimeout(fillRounds, 250); return; }
+        document.getElementById('cc-round').innerHTML = rounds
+            .filter(r => r.round_num != null && r.start != null)
+            .map(r => `<option value="${r.round_num}">R${r.round_num}</option>`).join('');
+    };
+    fillRounds();
+
+    const form = document.getElementById('cc-form');
+    const btns = [document.getElementById('cc-save'), document.getElementById('cc-save-rec')];
+    function save(record) {
+        const rounds = (window.__matchData && window.__matchData.rounds) || [];
+        const roundNum = Number(document.getElementById('cc-round').value);
+        const from = ClipMarkLogic.parseClock(document.getElementById('cc-from').value);
+        const to = ClipMarkLogic.parseClock(document.getElementById('cc-to').value);
+        const player = document.getElementById('cc-player').value;
+        if (!Number.isFinite(from) || !Number.isFinite(to)) { say('Enter From and To as m:ss or seconds.', true); return; }
+        const n = ClipMarkLogic.normalize(
+            ClipMarkLogic.tickFromRoundOffset(rounds, roundNum, from),
+            ClipMarkLogic.tickFromRoundOffset(rounds, roundNum, to));
+        if (n.error) { say(n.error, true); return; }
+        if (!player) { say('Pick the player whose point of view to record.', true); return; }
+        const nameEl = document.getElementById('cc-name');
+        btns.forEach(b => b.disabled = true);
+        say('Saving…');
+        ccClips.save({
+            name: nameEl.value.trim() || ClipMarkLogic.defaultName(rounds, n.start, player),
+            start_tick: n.start, end_tick: n.end, focus_player: player,
+        }, record).then(clip => {
+            say(record ? `Saved "${clip.label}" - recording in its row below.` : `Saved "${clip.label}".`);
+            nameEl.value = '';
+        }).catch(e => say(e.message, true))
+          .finally(() => btns.forEach(b => b.disabled = false));
+    }
+    form.addEventListener('submit', e => { e.preventDefault(); save(false); });
+    document.getElementById('cc-save-rec').addEventListener('click', () => save(true));
+}
 
 function loadHighlights() {
     if (hlLoaded) return;
@@ -2017,7 +2135,7 @@ const OW_LEVELS = {
     high:         'HIGH - REVIEW',
     elevated:     'ELEVATED',
     low:          'UNREMARKABLE',
-    insufficient: 'TOO FEW KILLS',
+    insufficient: 'NOT ENOUGH DATA',
     verified_pro: 'VERIFIED PRO',
 };
 let owLoaded = false;
@@ -2079,7 +2197,7 @@ function renderOwSummary(players) {
     }
     box.style.display = '';
 
-    // Every player carries the same feature set (analysis/features.py's
+    // Every player carries the same feature set (internal/analysis/features'
     // FEATURE_DEFS applied uniformly), so the first player's list is the
     // whole catalogue for this match.
     const prevKey = select.value;
@@ -2204,7 +2322,17 @@ function renderOverwatch(data) {
             if (!feats.length) return '';
             const rows = feats.map(f => {
                 const pct = f.percentile;
-                const flagCls = pct == null ? '' : pct >= 99 ? 'alert' : pct >= 95 ? 'warn' : '';
+                // Colour comes from the calibrated p-value, and only for a
+                // SCORED feature: a context feature (or one below the kill /
+                // baseline gates) shows where it lies but never lights up.
+                // A cache from before Schema 6 has no p - fall back to the
+                // old percentile marks rather than painting nothing.
+                const hasP = f.p !== undefined;
+                const flagCls = hasP
+                    ? (!f.scored || f.p == null ? '' : f.p <= 0.01 ? 'alert' : f.p <= 0.05 ? 'warn' : '')
+                    : (pct == null ? '' : pct >= 99 ? 'alert' : pct >= 95 ? 'warn' : '');
+                const pTxt = hasP && f.p != null ? ` · p = ${owFmtP(f.p)} (shrunk, this match left out)` : '';
+                const ctxTxt = f.context ? ' · context only - not scored' : '';
                 const bar = pct == null ? 0 : Math.max(2, pct);
                 // `pooled` is this same value re-estimated from the player's other
                 // analyzed matches - independent corroboration, folded into the
@@ -2215,13 +2343,26 @@ function renderOverwatch(data) {
                     : '';
                 const pctTxt = pct == null
                     ? `<span class="ow-pct" title="baseline too small (n=${f.n_baseline})${poolTxt}">n/a</span>`
-                    : `<span class="ow-pct ${flagCls}" title="${f.n_baseline} baseline samples${poolTxt}">${owPctSuffix(pct)}</span>`;
+                    : `<span class="ow-pct ${flagCls}" title="${f.n_baseline} baseline samples${pTxt}${ctxTxt}${poolTxt}">${owPctSuffix(pct)}</span>`;
                 // Indicator tooltip: what it measures, plus this match's value,
                 // its confidence interval, and how many events back it - one
                 // hover on the indicator name explains everything about it.
                 const ciSuffix = f.ci ? ` (95% CI ${owFmt(f.ci[0], f.fmt)}–${owFmt(f.ci[1], f.fmt)})` : '';
                 const evSuffix = f.n_events != null ? ` from ${f.n_events} event${f.n_events === 1 ? '' : 's'} this match` : '';
-                const labelTip = `${f.desc || f.label}\n\nThis match: ${owFmt(f.value, f.fmt)}${ciSuffix}${evSuffix}`;
+                // Team-information features carry the other end of their range:
+                // the same measure with realistic reaction/callout delay. The
+                // generous value (instant information) is the one flags use.
+                const hasReal = f.real_value != null;
+                const realTip = hasReal
+                    ? `\nWith realistic reaction/callout delay: ${owFmt(f.real_value, f.fmt)}` +
+                      (f.real_percentile != null ? ` (${owPctSuffix(f.real_percentile)} pct)` : '') +
+                      ' - shown as the second value; flags use the first.'
+                    : '';
+                const famTip = f.family ? `\nFamily: ${f.family} - columns in one family count as one piece of evidence.` : '';
+                const labelTip = `${f.desc || f.label}\n\nThis match: ${owFmt(f.value, f.fmt)}${ciSuffix}${evSuffix}${realTip}${famTip}`;
+                const valTxt = hasReal && f.value != null
+                    ? `${f.value.toFixed(1)}–${owFmt(f.real_value, f.fmt)}`
+                    : owFmt(f.value, f.fmt);
                 // Peer z-score badge - show when ≥1.5σ in suspicious direction.
                 let peerBadge = '';
                 if (f.peer_z != null && f.peer_z >= 1.5) {
@@ -2241,9 +2382,9 @@ function renderOverwatch(data) {
                         cheatCell = `<span class="ow-cheat-pct ${ccls}" title="${ctip}">${owPctSuffix(cpct)}</span>`;
                     }
                 }
-                return `<div class="ow-feat-cols${colCls} ow-feat${flagCls ? ' row-' + flagCls : ''}">
-                    <span class="ow-feat-label" title="${labelTip}">${f.label}${peerBadge}</span>
-                    <span class="ow-feat-val">${owFmt(f.value, f.fmt)}</span>
+                return `<div class="ow-feat-cols${colCls} ow-feat${flagCls ? ' row-' + flagCls : ''}${f.context ? ' ow-ctx' : ''}">
+                    <span class="ow-feat-label" title="${labelTip}">${f.label}${f.context ? ' <span class="ow-ctx-tag">context</span>' : ''}${peerBadge}</span>
+                    <span class="ow-feat-val"${hasReal ? ' title="instant information – realistic reaction/callout delay"' : ''}>${valTxt}</span>
                     <span class="ow-bar-wrap"><span class="ow-bar ${flagCls}" style="width:${bar}%;display:block"></span></span>
                     ${pctTxt}
                     ${cheatCell}
@@ -2273,10 +2414,20 @@ function renderOverwatch(data) {
             return `<button class="ow-lbl-btn${active}" data-val="${v}">${icons[v]}</button>`;
         }).join('');
 
-        // Composite z-score badge.
+        // Calibrated evidence badge: p_null is the chance a clean player
+        // shows a trait at least this extreme (what the level is read from).
+        let pBadge = '';
+        if (p.p_null != null) {
+            const pCls = p.p_null <= 0.005 ? 'z-hot' : p.p_null <= 0.05 ? 'z-warm' : '';
+            const floorTxt = p.p_floor != null ? ` The smallest value this baseline can produce is ${owFmtP(p.p_floor)}.` : '';
+            pBadge = `<span class="ow-composite ${pCls}" title="Chance that a clean player of this rank band shows at least one trait this extreme, corrected for how many traits were tested. Elevated at ≤ 0.05, high at ≤ 0.005 with a second trait at ≤ 0.05.${floorTxt}">p·${owFmtP(p.p_null)}</span>`;
+        }
+        // Composite z-score badge. Since Schema 6 a clean player's composite
+        // is centred on 0 (≈ N(0,1)), so 2.5 and 4 mean roughly p 0.006 and
+        // 0.00003 one-sided.
         const cz = p.composite_z ?? 0;
         const czCls = cz >= 4 ? 'z-hot' : cz >= 2.5 ? 'z-warm' : '';
-        const czBadge = `<span class="ow-composite ${czCls}" title="Combined suspicious z-score across all features (higher = more anomalous vs baseline)">Z·${cz.toFixed(1)}</span>`;
+        const czBadge = `<span class="ow-composite ${czCls}" title="All scored features combined into one z-score (≈ 0 for a typical clean player, higher = more anomalous in the suspicious direction), corrected for how strongly the features move together - near-duplicate columns count once, not twice.">Z·${cz.toFixed(1)}</span>`;
         // Shrunk variant - same composite, but low-event features are pulled
         // toward the baseline mean first. Only shown when it meaningfully
         // diverges from the raw composite, so well-supported players see no
@@ -2290,12 +2441,14 @@ function renderOverwatch(data) {
 
         card.innerHTML = `
             <div class="ow-head">
-                <span class="ow-name">${p.name}</span>
-                <span class="ow-meta">${rank} · ${p.kills} kills · <a class="ow-steamid" href="https://steamcommunity.com/profiles/${p.steam_id}" target="_blank" title="Steam profile">${p.steam_id}</a></span>
+                <span class="ow-name">${nameEsc(p.name)}</span>
+                <span class="ow-meta">${rank} · ${p.kills} kills · <a class="ow-steamid" href="https://steamcommunity.com/profiles/${encodeURIComponent(p.steam_id)}" target="_blank" rel="noopener" title="Steam profile">${FmtLogic.esc(p.steam_id)}</a></span>
                 <span class="ow-level ${p.level}">${OW_LEVELS[p.level] || p.level}</span>
+                ${pBadge}
                 ${czBadge}
                 ${czShrunkBadge}
                 <div class="ow-label-row">${lblBtns}</div>
+                ${owEvidenceHtml(p)}
             </div>
             <div class="ow-body">
                 <div class="ow-groups">${groupsHtml}</div>
@@ -2315,7 +2468,7 @@ function renderOverwatch(data) {
         MomentRow.wire(card, { matchFile, matchData: window.__matchData || null,
                                focusPlayer: p.name });
         // Clips recorded in an earlier session are served straight from disk
-        // (app.py attaches clip_url when the .mp4 exists). They're remembered
+        // (the server attaches clip_url when the .mp4 exists). They're remembered
         // here, not shown - the row offers "show clip".
         MomentRow.primeClips(card, p.moments || [], p.steam_id);
 
@@ -2329,6 +2482,25 @@ function renderOverwatch(data) {
         data.baseline_note + ' Flags require ≥' + data.min_kills + ' kills. ' +
         'Soft cheats need aggregation across many matches of the same player - ' +
         'a single match is a weak sample by design.' + cheatNote;
+}
+
+// The traits behind the level, and any caveats. Families, not columns: one
+// trait counts once however many columns measure it, and each family's p is
+// already corrected for its column count.
+function owEvidenceHtml(p) {
+    const fams = (p.families || []).filter(f => f.p <= 0.05);
+    const notes = p.notes || [];
+    if (!fams.length && !notes.length) return '';
+    const lead = fams.length
+        ? `Evidence by trait: ${fams.map(f => `<b title="${hlEsc(f.label || f.key)}">${hlEsc(f.family)}</b> p ${owFmtP(f.p)}`).join(' · ')}`
+        : '';
+    return `<div class="ow-evidence">${lead}${notes.map(n => `<span class="ow-caveat">${hlEsc(n)}</span>`).join('')}</div>`;
+}
+
+function owFmtP(v) {
+    if (v == null) return '-';
+    if (v < 0.001) return v.toExponential(1);
+    return v < 0.01 ? v.toFixed(4) : v.toFixed(3);
 }
 
 function owSetLabel(card, player, val) {

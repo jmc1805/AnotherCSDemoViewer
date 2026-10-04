@@ -18,7 +18,7 @@
  *   matchFile,            // logical '<id>.json' name
  *   matchData,            // optional - pass the already-fetched match JSON
  *                          // to skip a redundant /data/<matchFile> fetch
- *   startTick, endTick,   // clip bounds (analysis/clipwindow.py convention)
+ *   startTick, endTick,   // clip bounds (internal/analysis/clipwindow convention)
  *   focusPlayer,          // name to center the camera on and highlight
  *   caption,              // optional short text shown under the canvas
  *   width, height,        // optional canvas size in px (default 340 square) -
@@ -99,8 +99,12 @@ const InstantReplay = (() => {
         // where the utility/teammates are.
         let userZoom    = 1;
         // Round effects, sliced to this clip's window at load time.
-        let fx = { smokes: [], infernos: [], infernoWeapons: [], flashes: [],
+        let fx = { smokes: [], infernos: [], fizzles: [], flashes: [],
                    he: [], shots: [], trails: [] };
+        // The radar's floor, for smokes on parses without voxel data; set once
+        // the radar has loaded. Null on layered maps (a lower-floor smoke would
+        // flood over the wrong floor), where the fallback is a disc.
+        let walkable = null;
         const hasUtilFX = typeof UtilFX !== 'undefined' && typeof UtilFXLogic !== 'undefined';
 
         container.innerHTML = '';
@@ -198,6 +202,11 @@ const InstantReplay = (() => {
                 mapImg.src = MapsLogic.radarUrl(mapName);
             });
             if (destroyed) return;
+            const layered = typeof MapLayersLogic !== 'undefined' && MapLayersLogic.isLayered(mapName);
+            if (hasUtilFX && mapReady && !layered) {
+                walkable = UtilFX.walkableFn(UtilFX.walkMask(mapImg),
+                                             (X, Y) => Match2DLogic.worldToCanvas(mapConfig, X, Y));
+            }
 
             const chunkSource = ChunkSource.create(matchData);
             if (chunkSource.entries.length > 0) {
@@ -246,17 +255,20 @@ const InstantReplay = (() => {
             const inWindow = e => e.tick >= lo && e.tick <= hi;
 
             if (hasUtilFX) {
+                // start/end: the clamped pair under the names UtilFX reads.
+                const clamp = (e, max) => {
+                    const end = UtilFXLogic.clampEnd(e.start_tick, e.end_tick, max);
+                    return Object.assign({}, e, { end_tick: end, start: e.start_tick, end });
+                };
                 fx.smokes = (matchData.smokes || [])
-                    .map(sm => Object.assign({}, sm, {
-                        end_tick: UtilFXLogic.clampEnd(sm.start_tick, sm.end_tick,
-                                                       UtilFXLogic.SMOKE_LIFETIME_TICKS) }))
+                    .map(sm => clamp(sm, UtilFXLogic.SMOKE_LIFETIME_TICKS))
                     .filter(overlaps);
                 fx.infernos = (matchData.infernos || [])
-                    .map(inf => Object.assign({}, inf, {
-                        end_tick: UtilFXLogic.clampEnd(inf.start_tick, inf.end_tick,
-                                                       UtilFXLogic.FIRE_LIFETIME_TICKS) }))
+                    .map(inf => clamp(inf, UtilFXLogic.FIRE_LIFETIME_TICKS))
                     .filter(overlaps);
-                fx.infernoWeapons = UtilFXLogic.classifyInfernos(fx.infernos, matchData.grenades || []);
+                const weapons = UtilFXLogic.classifyInfernos(fx.infernos, matchData.grenades || []);
+                fx.infernos.forEach((inf, i) => { inf.weapon = weapons[i] || 'Molotov'; });
+                fx.fizzles = (matchData.fizzles || []).filter(inWindow);
             }
             fx.flashes = (matchData.flashes || []).filter(inWindow);
             fx.he      = (matchData.he      || []).filter(inWindow);
@@ -333,50 +345,22 @@ const InstantReplay = (() => {
         // a clip and the full replay show identical geometry.
         function drawUtility(tick) {
             if (!hasUtilFX) return;
+            const env = {
+                tick, toCanvas, scale: mapConfig.scale,
+                he: fx.he, shots: fx.shots, walkable,
+                coveredAt: UtilFX.coverageFn(fx.smokes, walkable),
+            };
             for (const smoke of fx.smokes) {
-                if (tick < smoke.start_tick || tick > smoke.end_tick) continue;
-                const pos = toCanvas(smoke.X, smoke.Y);
-                if (!onCanvas(pos)) continue;
-                const holes = UtilFXLogic.smokeHoles(smoke, fx.he, tick).map(h => {
-                    const hp = toCanvas(h.x, h.y);
-                    return { x: hp.x, y: hp.y, r: h.r / mapConfig.scale, strength: h.strength };
-                });
-                UtilFX.drawSmokeCloud(ctx, {
-                    x: pos.x, y: pos.y,
-                    rPx: UtilFXLogic.SMOKE_RADIUS / mapConfig.scale,
-                    tick,
-                    seed: (smoke.start_tick * 31 + Math.round(smoke.X)) | 0,
-                    bloom: UtilFXLogic.smokeBloom(tick - smoke.start_tick),
-                    fade: smoke.end_tick - tick < 128 ? (smoke.end_tick - tick) / 128 : 1,
-                    holes, label: false,
-                });
+                if (tick < smoke.start || tick > smoke.end) continue;
+                if (!onCanvas(toCanvas(smoke.X, smoke.Y))) continue;
+                UtilFX.drawSmoke(ctx, smoke, env);
             }
-            for (let i = 0; i < fx.infernos.length; i++) {
-                const inf = fx.infernos[i];
-                if (tick < inf.start_tick || tick > inf.end_tick) continue;
-                const pos = toCanvas(inf.X, inf.Y);
-                if (!onCanvas(pos)) continue;
-                const weapon = fx.infernoWeapons[i] || 'Molotov';
-                let cells = null;
-                if (inf.cells && inf.cells.length) {
-                    cells = [];
-                    for (const c of inf.cells) {
-                        if (c.tick > tick) break;   // cells are ignition-ordered
-                        const cp = toCanvas(c.X, c.Y);
-                        cells.push({ x: cp.x, y: cp.y });
-                    }
-                }
-                UtilFX.drawFire(ctx, {
-                    x: pos.x, y: pos.y,
-                    rPx: UtilFXLogic.fireSpreadRadius(tick - inf.start_tick,
-                                                      UtilFXLogic.infernoMaxRadius(weapon)) / mapConfig.scale,
-                    tick,
-                    seed: (inf.start_tick * 17 + Math.round(inf.X)) | 0,
-                    weapon,
-                    alpha: inf.end_tick - tick < 96 ? (inf.end_tick - tick) / 96 : 1,
-                    cells,
-                });
+            for (const inf of fx.infernos) {
+                if (tick < inf.start || tick > inf.end) continue;
+                if (!onCanvas(toCanvas(inf.X, inf.Y))) continue;
+                UtilFX.drawInferno(ctx, inf, env);
             }
+            for (const f of fx.fizzles) UtilFX.drawFizzle(ctx, f, env);
         }
 
         function drawHE(tick) {

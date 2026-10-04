@@ -4,7 +4,7 @@
  * unit-testable under node (test/assets.logic.test.mjs). The browser glue
  * (fetch + <img>/Image cache + graceful fallback) lives in static/assets.js.
  *
- * The manifest shape (produced by assetindex.py):
+ * The manifest shape (produced by internal/assets, assetindex.go):
  *   { version, generated, kinds: { <kind>: { <logicalKey>: <relativePath> } } }
  * where kind ∈ skillgroups | map_icons | overheadmaps | equipment | deathnotice
  * | premier.

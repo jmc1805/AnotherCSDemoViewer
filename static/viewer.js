@@ -97,6 +97,7 @@ let allGrenades  = [];
 let allBomb      = [];
 let allItems     = [];    // dropped weapons/utility on the ground (grounditems.logic.js)
 let infernoWeapons = [];   // 'Molotov' | 'Incendiary' per allInfernos entry (utilfx)
+let allFizzles   = [];     // molotovs that died without igniting (parser, additive)
 
 let currentIdx    = 0;
 let isPlaying     = false;
@@ -163,6 +164,12 @@ let chunkSource  = null;        // ChunkSource (chunks.js) - v2 binary or JSON c
 let chunkIndex   = [];          // unified chunk index from the source
 let chunkCache   = new Map();   // chunkIdx -> tick-dict object
 let globalTicks  = [];          // [{tick, chunkIdx}] - virtual full-match timeline
+// globalTicks' ticks as plain numbers (tickNums()), for TimelineLogic's binary
+// search. Declared up here, not beside tickNums(): render() calls it, and a
+// `let` further down would be in its temporal dead zone for an early render.
+// globalTicks is built once per load and never mutated, so the cache is keyed
+// on the array's identity.
+let timelineTickNums = null, timelineTickSrc = null;
 let loadedChunks = new Set();
 
 const PREFETCH_AHEAD = 1;       // chunks to fetch ahead of playhead
@@ -476,12 +483,16 @@ if (!matchFile) {
             // end_tick is clamped to the real burn/screen duration - the demo's
             // own SmokeExpired/InfernoExpired events fire well after the actual
             // visual effect ends (entity/ember lingering), not at 18s/7.03s.
-            allSmokes = (data.smokes || []).map(s => ({
-                ...s, end_tick: UtilFXLogic.clampEnd(s.start_tick, s.end_tick, UtilFXLogic.SMOKE_LIFETIME_TICKS),
-            }));
-            allInfernos = (data.infernos || []).map(s => ({
-                ...s, end_tick: UtilFXLogic.clampEnd(s.start_tick, s.end_tick, UtilFXLogic.FIRE_LIFETIME_TICKS),
-            }));
+            // start/end are the same pair under the names UtilFX reads.
+            allSmokes = (data.smokes || []).map(s => {
+                const end = UtilFXLogic.clampEnd(s.start_tick, s.end_tick, UtilFXLogic.SMOKE_LIFETIME_TICKS);
+                return { ...s, end_tick: end, start: s.start_tick, end };
+            });
+            allInfernos = (data.infernos || []).map(s => {
+                const end = UtilFXLogic.clampEnd(s.start_tick, s.end_tick, UtilFXLogic.FIRE_LIFETIME_TICKS);
+                return { ...s, end_tick: end, start: s.start_tick, end };
+            });
+            allFizzles  = data.fizzles || [];
             allFlashes  = data.flashes   || [];
             allHE       = data.he        || [];
             allGrenades = data.grenades  || [];
@@ -504,6 +515,7 @@ if (!matchFile) {
             // new parses, trajectory correlation on old data) - drives fire
             // footprint size + rim colour in drawUtility.
             infernoWeapons = UtilFXLogic.classifyInfernos(allInfernos, allGrenades);
+            allInfernos.forEach((inf, i) => { inf.weapon = infernoWeapons[i] || 'Molotov'; });
 
             // ── Chunked path (v6+) - v2 binary chunks preferred ────────────
             chunkSource = ChunkSource.create(data);
@@ -599,18 +611,49 @@ function syncTelestrationView() {
     telestrator.redraw();
 }
 
-// One audibility ring, in world space. Colour says what made the noise;
-// everything is drawn thin and mostly transparent so a true-to-scale 4000-unit
-// gunshot circle still reads as an overlay rather than covering the map.
-const SOUND_COLOR = {
-    footstep:  '255,235,150',
-    gunshot:   '255,120,90',
-    explosion: '255,170,60',
-    bomb:      '120,220,255',
-};
-function drawSoundRing(x, y, radiusUnits, kind, alpha) {
+// One audibility ring, in world space. Colour says what made the noise
+// (SoundLogic.COLORS, shared with the analyser); everything is drawn thin and
+// mostly transparent so a true-to-scale 4100-unit bomb-plant circle still
+// reads as an overlay rather than covering the map.
+
+/**
+ * The height of whoever we are drawing these rings FOR, or null for nobody.
+ *
+ * CS2 attenuates on a 3-D distance, so a sound fills a sphere and a ring on a
+ * flat radar is only that sphere's widest slice. With a player locked, they are
+ * the POV and their height is a real listener height, so the rings can be drawn
+ * as the slice they actually hear (SoundLogic.sliceRadius). With nobody locked
+ * there is no listener, the equator is the honest answer, and this returns null
+ * so sliceRadius leaves every radius alone.
+ *
+ * Memoised on (frame, lock) because drawPlayerMarker asks once per player and
+ * the answer is a roster scan.
+ */
+const listenerZCache = { idx: -1, name: null, z: null };
+function listenerZ() {
+    if (!lockedName) return null;
+    if (listenerZCache.idx === currentIdx && listenerZCache.name === lockedName) {
+        return listenerZCache.z;
+    }
+    const recs = matchData && matchData[sortedTicks[currentIdx]];
+    const lp = recs && recs.find(p => p.name === lockedName);
+    listenerZCache.idx = currentIdx;
+    listenerZCache.name = lockedName;
+    listenerZCache.z = lp && typeof lp.Z === 'number' ? lp.Z : null;
+    return listenerZCache.z;
+}
+
+/**
+ * @param {number} srcZ  world height of the source, or null/undefined when the
+ *   parse recorded none - which must NOT be read as ground level.
+ * @param {number} lisZ  listener height from listenerZ(), or null.
+ */
+function drawSoundRing(x, y, radiusUnits, kind, alpha, srcZ, lisZ) {
     if (!mapConfig || !(alpha > 0)) return;
-    const rgb = SOUND_COLOR[kind] || SOUND_COLOR.footstep;
+    const dz = (srcZ == null || lisZ == null) ? null : srcZ - lisZ;
+    radiusUnits = SoundLogic.sliceRadius(radiusUnits, dz);
+    if (!(radiusUnits > 0)) return;   // the listener is above/below its reach
+    const rgb = SoundLogic.COLORS[kind] || SoundLogic.COLORS.footstep;
     const rPx = radiusUnits / mapConfig.scale;
     ctx.beginPath();
     ctx.arc(x, y, rPx, 0, Math.PI * 2);
@@ -630,11 +673,13 @@ function drawSoundEvents(currentTick) {
     const sources = SoundLogic.events({
         tick: currentTick,
         roundStart: round ? (round.start ?? null) : null,
-        shots: allShots, he: allHE, flashes: allFlashes, bomb: allBomb,
+        shots: allShots, he: allHE, flashes: allFlashes,
+        infernos: allInfernos, bomb: allBomb,
     });
+    const lisZ = listenerZ();
     for (const s of sources) {
         const pos = worldToCanvas(s.x, s.y);
-        drawSoundRing(pos.x, pos.y, s.radius, s.kind, s.alpha);
+        drawSoundRing(pos.x, pos.y, s.radius, s.kind, s.alpha, s.z, lisZ);
     }
 }
 
@@ -748,8 +793,11 @@ function render() {
     timeLabel.innerText = formatTime(Math.max(0, currentTick - firstTick) / TICKRATE);
 
     // Progress bar mapped to the global (full-match) timeline
-    const gFrame = globalTicks.findIndex(g => g.tick === currentTick);
-    const gIdx   = gFrame >= 0 ? gFrame : currentIdx;
+    // Binary search, not findIndex: this runs every frame, and a linear scan of
+    // ~150k samples 60 times a second was the most expensive line in render().
+    const nums   = tickNums();
+    const gLow   = TimelineLogic.indexOfTick(nums, currentTick);
+    const gIdx   = nums[gLow] === currentTick ? gLow : currentIdx;
     timeline.value = gIdx;
     const pct = globalTicks.length > 1 ? (gIdx / (globalTicks.length - 1)) * 100 : 0;
     timelineProg.style.width = `${pct}%`;
@@ -890,65 +938,54 @@ function drawGrenadeTails(currentTick) {
 }
 
 // ─── Utility ──────────────────────────────────────────────────────────────
-// Radii are real world units scaled by the map calibration (previously
-// hardcoded canvas px): smokes render at the CS2 volumetric radius with HE
-// detonations carving temporary holes, fires spread outward over ~2 s with
-// the T molotov footprint larger than the CT incendiary (utilfx.logic.js).
 /**
- * Smokes, molotovs and their interactions, at true in-game radii.
+ * Smokes, molotovs and how they meet, at true world-unit geometry.
  * @param {number} currentTick
- * Geometry and lifetimes come from UtilFXLogic - display duration is clamped
- * to the real game values, never to the parser's recorded end_tick.
+ * A smoke is drawn as its real footprint - the game's own voxel fill on new
+ * parses, a flood fill over the radar's floor on old ones - with HE holes and
+ * bullet tunnels cut out; fire cells a smoke put out go out with a puff of
+ * steam. Geometry and lifetimes come from UtilFXLogic (utilfx.logic.js); the
+ * display duration is clamped to the real game values at load time.
  */
 function drawUtility(currentTick) {
+    const walkable = utilWalkable();
+    const env = {
+        tick: currentTick, toCanvas: worldToCanvas, scale: mapConfig.scale,
+        he: allHE, shots: shotsNear(currentTick), walkable,
+        coveredAt: UtilFX.coverageFn(allSmokes, walkable),
+    };
     for (const smoke of allSmokes) {
-        // end_tick was already clamped to SMOKE_LIFETIME_TICKS at load time.
-        const start = smoke.start_tick, end = smoke.end_tick;
-        if (currentTick < start || currentTick > end) continue;
-        const pos = worldToCanvas(smoke.X, smoke.Y);
-        if (!isOnCanvas(pos)) continue;
-        const rPx = UtilFXLogic.SMOKE_RADIUS / mapConfig.scale;
-        const bloom = UtilFXLogic.smokeBloom(currentTick - start);
-        const fade  = end - currentTick < 128 ? (end - currentTick) / 128 : 1;
-        // volumetric interaction: HE detonations inside the smoke carve holes
-        const holes = UtilFXLogic.smokeHoles(smoke, allHE, currentTick).map(h => {
-            const hp = worldToCanvas(h.x, h.y);
-            return { x: hp.x, y: hp.y, r: h.r / mapConfig.scale, strength: h.strength };
-        });
-        UtilFX.drawSmokeCloud(ctx, {
-            x: pos.x, y: pos.y, rPx, tick: currentTick,
-            seed: (start * 31 + Math.round(smoke.X)) | 0,
-            bloom, fade, holes, label: true,
-        });
+        if (currentTick < smoke.start || currentTick > smoke.end) continue;
+        if (!isOnCanvas(worldToCanvas(smoke.X, smoke.Y))) continue;
+        UtilFX.drawSmoke(ctx, smoke, { ...env, label: true });
     }
-    for (let i = 0; i < allInfernos.length; i++) {
-        const inf = allInfernos[i];
-        // end_tick was already clamped to FIRE_LIFETIME_TICKS at load time.
-        const start = inf.start_tick, end = inf.end_tick;
-        if (currentTick < start || currentTick > end) continue;
-        const pos = worldToCanvas(inf.X, inf.Y);
-        if (!isOnCanvas(pos)) continue;
-        const weapon = infernoWeapons[i] || 'Molotov';
-        const maxR = UtilFXLogic.infernoMaxRadius(weapon);
-        const rPx = UtilFXLogic.fireSpreadRadius(currentTick - start, maxR) / mapConfig.scale;
-        const fade = end - currentTick < 96 ? (end - currentTick) / 96 : 1;
-        // parser's additive `cells` ignition timeline (new parses) → true
-        // spread geometry; absent on old data → radial approximation.
-        let cells = null;
-        if (inf.cells && inf.cells.length) {
-            cells = [];
-            for (const c of inf.cells) {
-                if (c.tick > currentTick) break;   // cells are ignition-ordered
-                const cp = worldToCanvas(c.X, c.Y);
-                cells.push({ x: cp.x, y: cp.y });
-            }
-        }
-        UtilFX.drawFire(ctx, {
-            x: pos.x, y: pos.y, rPx, tick: currentTick,
-            seed: (start * 17 + Math.round(inf.X)) | 0,
-            weapon, alpha: fade, cells,
-        });
+    for (const inf of allInfernos) {
+        if (currentTick < inf.start || currentTick > inf.end) continue;
+        if (!isOnCanvas(worldToCanvas(inf.X, inf.Y))) continue;
+        UtilFX.drawInferno(ctx, inf, env);
     }
+    for (const f of allFizzles) {
+        if (currentTick < f.tick || currentTick > f.tick + UtilFXLogic.FIZZLE_TICKS) continue;
+        UtilFX.drawFizzle(ctx, f, env);
+    }
+}
+
+// The radar's floor, for smokes on parses without voxel data. Upper radar
+// only: on a layered map a lower-floor smoke would be flooded over the wrong
+// floor's outline, so there it stays null and the fallback is a disc.
+function utilWalkable() {
+    if (!mapImageReady || MapLayersLogic.isLayered(mapName)) return null;
+    return UtilFX.walkableFn(UtilFX.walkMask(mapImg), worldToCanvas);
+}
+
+// Shots recent enough to still hold a tunnel open (allShots is tick-sorted).
+function shotsNear(tick) {
+    const lo = tick - UtilFXLogic.TUNNEL_TICKS;
+    let a = 0, b = allShots.length;
+    while (a < b) { const m = (a + b) >> 1; if (allShots[m].tick < lo) a = m + 1; else b = m; }
+    const out = [];
+    for (let i = a; i < allShots.length && allShots[i].tick <= tick; i++) out.push(allShots[i]);
+    return out;
 }
 
 // ─── HE Explosions ────────────────────────────────────────────────────────
@@ -1132,10 +1169,13 @@ function drawPlayerMarker(player, pos, currentTick, firingPlayers) {
         // the player's smoothed ground speed is near/above CS2's
         // silent-movement cutoff. Radius and fade come from the shared
         // audibility model (static/sound.logic.js); the non-movement sounds
-        // that model also covers - gunfire, detonations, the bomb - are drawn
-        // once per frame in drawSoundEvents(), not per player.
+        // that model also covers - gunfire, detonations, molotov ignition, the
+        // bomb - are drawn once per frame in drawSoundEvents(), not per player.
+        // The circle is the widest slice of a sphere: while a player is locked
+        // it shrinks to what THAT player can hear at their height, and with
+        // nobody locked it stays the full equator (see drawSoundRing).
         const mv = display.sound ? SoundLogic.movement(smoothedSpeed(player.name, currentIdx)) : null;
-        if (mv) drawSoundRing(pos.x, pos.y, mv.radius, mv.kind, mv.alpha);
+        if (mv) drawSoundRing(pos.x, pos.y, mv.radius, mv.kind, mv.alpha, player.Z, listenerZ());
         if (firingPlayers.has(player.name)) drawSpray(pos, activeColor, player.yaw);
         ctx.beginPath();
         ctx.arc(pos.x, pos.y, 13 + intensity * 5, 0, Math.PI * 2);
@@ -1492,31 +1532,45 @@ function animate(timestamp) {
     // real-time regardless of snapshot rate (JSON chunks: 64 Hz; v2: 32 Hz).
     // Clamp the delta so gaps between rounds/chunks skip in ≤0.25 s instead of
     // stalling for the gap's real duration.
-    let dtTicks = 1;
-    if (currentIdx < sortedTicks.length - 1) {
-        dtTicks = Number(sortedTicks[currentIdx + 1]) - Number(sortedTicks[currentIdx]);
+    //
+    // The clock advances by each consumed interval (`lastFrameTime +=`), and
+    // several snapshots may be consumed in one frame. It used to reset to
+    // `timestamp` and advance at most one snapshot per frame, dropping the
+    // remainder every time: 32 Hz snapshots on a 60 Hz display ran ~7% slow,
+    // ~11% at 144 Hz, and 2x at 60 Hz could never exceed one snapshot a frame.
+    // Same fix as instantreplay.js; MAX_CATCHUP_FRAMES resyncs after a stall
+    // (a backgrounded tab) instead of fast-forwarding through it.
+    const MAX_CATCHUP_FRAMES = 8;
+    const intervalAt = i => {
+        let dtTicks = Number(sortedTicks[i + 1]) - Number(sortedTicks[i]);
         if (!(dtTicks >= 1)) dtTicks = 1;
         if (dtTicks > TICKRATE / 4) dtTicks = TICKRATE / 4;
+        return (dtTicks / TICKRATE) * 1000 / speedMult;
+    };
+    if (currentIdx >= sortedTicks.length - 1) {
+        isPlaying = false;
+        document.getElementById('btnPlay').classList.remove('active');
+        return;
     }
-    const interval = (dtTicks / TICKRATE) * 1000 / speedMult;
-    if (timestamp - lastFrameTime >= interval) {
-        lastFrameTime = timestamp;
-        if (currentIdx < sortedTicks.length - 1) {
-            currentIdx++;
-            if (chunkIndex.length > 0 && sortedTicks.length - 1 - currentIdx < 64) {
-                const nextTick = Number(sortedTicks[currentIdx]);
-                ensureChunksForTick(nextTick).then(changed => {
-                    if (changed) {
-                        const idx = sortedTicks.indexOf(String(nextTick));
-                        if (idx !== -1) currentIdx = idx;
-                    }
-                });
-            }
-            render();
-        } else {
-            isPlaying = false;
-            document.getElementById('btnPlay').classList.remove('active');
+    let advanced = 0;
+    while (currentIdx < sortedTicks.length - 1) {
+        const interval = intervalAt(currentIdx);
+        if (timestamp - lastFrameTime < interval) break;
+        currentIdx++;
+        lastFrameTime += interval;
+        if (++advanced >= MAX_CATCHUP_FRAMES) { lastFrameTime = timestamp; break; }
+    }
+    if (advanced) {
+        if (chunkIndex.length > 0 && sortedTicks.length - 1 - currentIdx < 64) {
+            const nextTick = Number(sortedTicks[currentIdx]);
+            ensureChunksForTick(nextTick).then(changed => {
+                if (changed) {
+                    const idx = sortedTicks.indexOf(String(nextTick));
+                    if (idx !== -1) currentIdx = idx;
+                }
+            });
         }
+        render();
     }
     requestAnimationFrame(animate);
 }
@@ -1550,7 +1604,8 @@ function setLock(name) {
     if (lockedName && view.scale < 2.5) view.scale = 3;   // zoom in on first lock
     if (!lockedName) ViewportLogic.reset(view);           // release → back to full map
     document.body.classList.toggle('locked', !!lockedName);
-    buildTimelineSegments();                              // refresh per-player highlights
+    buildTimelineHighlights();                            // refresh per-player highlights
+    if (clipPanelRefresh) clipPanelRefresh();             // the clip POV follows the lock
     render();
 }
 
@@ -1749,25 +1804,167 @@ document.getElementById('btnOpenCS2').onclick = function () {
     DemoJump.launch({ match: matchFile, tick, focusPlayer: lockedName || '', button: this });
 };
 
+// ─── Custom clips ─────────────────────────────────────────────────────────
+// Mark in / mark out on the timeline, follow a player for the POV, save the
+// window by name; "Save & record" also records it through the same HLAE
+// pipeline every moment row uses. The saved list sits under the controls
+// (static/customclips.js), shared with the match page's Highlights tab.
+let clipPanelRefresh = null;    // called by setLock: the POV follows the lock
+(function () {
+    const btn = document.getElementById('btnClip');
+    const pop = document.getElementById('clip-popover');
+    const listEl = document.getElementById('my-clips-list');
+    if (!btn || !pop || !listEl || !matchFile || typeof CustomClips === 'undefined') return;
+    const info = document.getElementById('clip-mark-info');
+    const nameEl = document.getElementById('clip-name');
+    const msg = document.getElementById('clip-pop-msg');
+    const saveBtn = document.getElementById('btnClipSave');
+    const saveRecBtn = document.getElementById('btnClipSaveRec');
+    const esc = FmtLogic.esc;
+    let markIn = null, markOut = null;
+
+    const clips = CustomClips.mount(listEl, {
+        matchFile, idPrefix: 'vc', actions: ['record', 'demo', 'delete'],
+        onChange: rows => { document.getElementById('my-clips').style.display = rows.length ? '' : 'none'; },
+    });
+    clips.load().catch(() => {});   // no list is not worth an error on the replay page
+
+    // A saved clip's name or round tag seeks the replay to its start.
+    listEl.addEventListener('click', (e) => {
+        if (!e.target.closest('.m-label, .m-round')) return;
+        const row = clips.rowOf(e.target);
+        if (row && globalTicks.length) seekToGlobalFrame(TimelineLogic.indexOfTick(tickNums(), row.start_tick));
+    });
+
+    const curTick = () => Number(sortedTicks[currentIdx]);
+    const where = (tick) => {
+        const off = ClipMarkLogic.roundOffsetOfTick(allRounds, tick);
+        return off ? `R${off.round} ${ClipMarkLogic.fmtClock(off.seconds)}` : `tick ${tick}`;
+    };
+
+    function drawMarks() {
+        const box = document.getElementById('timeline-clip');
+        if (!box) return;
+        box.innerHTML = '';
+        if (!globalTicks.length) return;
+        const pct = t => TimelineLogic.fracOfTick(tickNums(), t) * 100;
+        if (markIn != null && markOut != null) {
+            const a = pct(Math.min(markIn, markOut)), b = pct(Math.max(markIn, markOut));
+            box.innerHTML = `<div class="tl-clip-range" style="left:${a}%;width:${Math.max(b - a, 0.2)}%"></div>`;
+        } else if (markIn != null || markOut != null) {
+            box.innerHTML = `<div class="tl-clip-mark" style="left:${pct(markIn != null ? markIn : markOut)}%"></div>`;
+        }
+    }
+
+    function refresh() {
+        const n = ClipMarkLogic.normalize(markIn, markOut);
+        const lines = [];
+        lines.push(`In <b>${markIn != null ? esc(where(markIn)) : '-'}</b> → Out <b>${markOut != null ? esc(where(markOut)) : '-'}</b>`
+            + (n.start != null ? ` · ${ClipMarkLogic.fmtDuration(n.end - n.start)}` : ''));
+        lines.push(lockedName ? `POV <b>${esc(lockedName)}</b>`
+            : '<span class="clip-err">Click a player to set the point of view.</span>');
+        if (markIn != null && markOut != null && n.error) lines.push(`<span class="clip-err">${esc(n.error)}</span>`);
+        info.innerHTML = lines.join('<br>');
+        nameEl.placeholder = n.start != null ? ClipMarkLogic.defaultName(allRounds, n.start, lockedName) : 'Name';
+        const ready = n.start != null && !n.error && !!lockedName;
+        saveBtn.disabled = saveRecBtn.disabled = !ready;
+        drawMarks();
+    }
+    clipPanelRefresh = () => { if (pop.style.display !== 'none') refresh(); };
+
+    const say = (text, isErr) => { msg.textContent = text || ''; msg.classList.toggle('clip-err', !!isErr); };
+    const open  = () => { pop.style.display = ''; btn.classList.add('active'); say(''); refresh(); };
+    const close = () => { pop.style.display = 'none'; btn.classList.remove('active'); };
+    btn.onclick = (e) => { e.stopPropagation(); if (pop.style.display === 'none') open(); else close(); };
+    document.getElementById('clip-pop-close').onclick = close;
+
+    const mark = (which) => {
+        const t = curTick();
+        if (!Number.isFinite(t)) return;
+        if (which === 'in') markIn = t; else markOut = t;
+        say('');
+        refresh();
+    };
+    document.getElementById('btnMarkIn').onclick = () => mark('in');
+    document.getElementById('btnMarkOut').onclick = () => mark('out');
+    document.getElementById('btnMarkClear').onclick = () => { markIn = markOut = null; say(''); refresh(); };
+
+    // I / O mark while the panel is open, unless the name field has focus.
+    document.addEventListener('keydown', (e) => {
+        if (pop.style.display === 'none') return;
+        if (e.key === 'Escape') { close(); return; }
+        if (e.target === nameEl || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.key === 'i' || e.key === 'I') mark('in');
+        else if (e.key === 'o' || e.key === 'O') mark('out');
+    });
+
+    function save(record) {
+        const n = ClipMarkLogic.normalize(markIn, markOut);
+        if (n.start == null || n.error || !lockedName) return;
+        saveBtn.disabled = saveRecBtn.disabled = true;
+        say('Saving…');
+        clips.save({
+            name: nameEl.value.trim() || nameEl.placeholder,
+            start_tick: n.start, end_tick: n.end, focus_player: lockedName,
+        }, record).then(clip => {
+            say(record ? `Saved "${clip.label}" - recording below.` : `Saved "${clip.label}".`);
+            markIn = markOut = null;
+            nameEl.value = '';
+            refresh();
+            if (record) document.getElementById('my-clips').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }).catch(e => { say(e.message, true); refresh(); });
+    }
+    saveBtn.onclick = () => save(false);
+    saveRecBtn.onclick = () => save(true);
+})();
+
 // ─── Round Navigator ──────────────────────────────────────────────────────
+/**
+ * Where round `i` sits on the timeline, in percent: from its start to its end
+ * (or, on an old parse with no `end`, the next round's start). The ONE source
+ * for both the round tabs and the band's round blocks, so a tab is always
+ * exactly as wide as the block under it. null when the round has no width.
+ */
+function roundSpanPct(i) {
+    const round = allRounds[i], next = allRounds[i + 1];
+    if (!round || !globalTicks.length) return null;
+    const endTick = round.end ?? (next ? next.start : globalTicks[globalTicks.length - 1].tick);
+    const from = tickToPct(round.start), to = tickToPct(endTick);
+    return to > from ? { from, to } : null;
+}
+
+/** Where the side-swap divider before round `i` goes (percent), or null when
+ *  the sides don't swap there: half-time, and the start of each overtime
+ *  half - from isSwappedAtRound, so it follows the OT side detection. */
+function swapDividerPct(i) {
+    const round = allRounds[i], prev = allRounds[i - 1];
+    if (!round || !prev) return null;
+    if (isSwappedAtRound(round.round_num) === isSwappedAtRound(prev.round_num)) return null;
+    return (tickToPct(prev.end ?? round.start) + tickToPct(round.start)) / 2;
+}
+
 function buildRoundNav() {
     roundBtnScroll.innerHTML = '';
     if (!allRounds.length || !globalTicks.length) return;
 
     allRounds.forEach((round, i) => {
-        const rn = round.round_num;
-        const isHalfBoundary =
-            rn === REGULATION_HALF + 1 ||   // regulation halftime (round 13)
-            (rn > REGULATION_ROUNDS && (rn - REGULATION_ROUNDS - 1) % OT_HALF_LEN === 0); // OT half starts
-        if (isHalfBoundary) {
+        const span = roundSpanPct(i);
+        if (!span) return;
+        const swapAt = swapDividerPct(i);
+        if (swapAt != null) {
             const div = document.createElement('div');
             div.className = 'round-divider';
+            div.style.left = swapAt + '%';
             roundBtnScroll.appendChild(div);
         }
 
         const btn = document.createElement('button');
         btn.className = 'round-btn';
         btn.dataset.roundIdx = i;
+        // A 1px gutter each side, so neighbouring tabs read as separate even
+        // where the post-round gap between two blocks is a pixel wide.
+        btn.style.left  = `calc(${span.from.toFixed(3)}% + 1px)`;
+        btn.style.width = `calc(${(span.to - span.from).toFixed(3)}% - 2px)`;
 
         const winner     = (round.winner || '').toLowerCase();
         const site       = getRoundSite(round);
@@ -1776,9 +1973,9 @@ function buildRoundNav() {
         const sideLetter = winner === 'ct' ? 'C' : winner === 't' ? 'T' : '';
 
         btn.style.setProperty('--wc', winner === 'ct' ? 'var(--ct)' : winner === 't' ? 'var(--t)' : 'transparent');
-        btn.innerHTML = `<span class="rnum">${round.round_num}</span>` +
-            (sideLetter ? `<span class="rside ${winner}">${sideLetter}</span>` : '') +
-            (reasonIcon ? `<span class="rreason">${reasonIcon}</span>` : '');
+        btn.innerHTML = (reasonIcon ? `<span class="rreason">${reasonIcon}</span>` : '') +
+            `<span class="rnum">${round.round_num}</span>` +
+            (sideLetter ? `<span class="rside ${winner}">${sideLetter}</span>` : '');
         btn.title = `Round ${round.round_num} - ${winner.toUpperCase()} win${site ? ' · site ' + site.toUpperCase() : ''}${reasonTxt ? ' · ' + reasonTxt : ''}`;
 
         btn.onclick = async () => {
@@ -1847,53 +2044,187 @@ function updateActiveRoundBtn(currentTick) {
 }
 
 // ─── Segmented Timeline ───────────────────────────────────────────────────
-function tickToPct(tick) {
-    const total = globalTicks.length - 1;
-    if (total <= 0) return 0;
-    let pos = globalTicks.findIndex(g => g.tick >= tick);
-    if (pos === -1) pos = total;
-    return (pos / total) * 100;
+// Three layers, each rebuilt only when its own input changes:
+//   #timeline-segments  round ticks + labels            (once per load)
+//   #timeline-events    the match's events, by layer    (load, layer toggle)
+//   #timeline-hl        the locked player's kills/deaths (lock change)
+// See static/timeline.logic.js: on this bar colour is SIDE and shape is TYPE.
+
+// globalTicks' ticks as plain numbers, for TimelineLogic's binary search -
+// the cache lives beside globalTicks (top of file), because render() uses it.
+function tickNums() {
+    if (timelineTickSrc !== globalTicks) {
+        timelineTickSrc  = globalTicks;
+        timelineTickNums = globalTicks.map(g => g.tick);
+    }
+    return timelineTickNums;
 }
 
+function tickToPct(tick) {
+    return TimelineLogic.fracOfTick(tickNums(), tick) * 100;
+}
+
+const TIMELINE_LAYERS_KEY = 'cs2viewer.timelineLayers';
+// Which event layers are on. A per-user display preference, like hudScale -
+// so it persists, and storage failing (private mode) just means defaults.
+let timelineLayers = (() => {
+    try { return TimelineLogic.layerState(JSON.parse(localStorage.getItem(TIMELINE_LAYERS_KEY))); }
+    catch (err) { return TimelineLogic.layerState(null); }
+})();
+let timelineEvents = null;    // TimelineLogic.viewerEvents(...), built lazily per load
+let timelineShown  = [];      // [{frac, title}] of drawn events, for the hover readout
+let timelineRoundSpans = [];  // [{from, to, title}] per round block - the readout's fallback
+
 function buildTimelineSegments() {
+    buildTimelineBase();
+    timelineEvents = null;    // new match data - re-derive
+    buildTimelineEvents();
+    buildTimelineHighlights();
+}
+
+function buildTimelineBase() {
     timelineSegs.innerHTML = '';
     if (!allRounds.length || !globalTicks.length) return;
 
-    allRounds.forEach(round => {
-        const pct = tickToPct(round.freeze_end ?? round.start);
-        if (pct <= 0.3 || pct >= 99.5) return;
+    // One block per round, tinted by the side that won it, under the round's
+    // tab (same span - roundSpanPct). The number lives on the tab; the gap
+    // between blocks is post-round time.
+    timelineRoundSpans = [];
+    let html = '';
+    allRounds.forEach((round, i) => {
+        const span = roundSpanPct(i);
+        if (!span) return;
+        const winner = (round.winner || '').toLowerCase();
+        const side = winner === 'ct' || winner === 't' ? winner : '';
+        const reason = roundReasonLabel(round.reason);
+        timelineRoundSpans.push({
+            from: span.from / 100, to: span.to / 100,
+            title: `Round ${round.round_num}` + (side ? ` · ${side.toUpperCase()} win` : '')
+                 + (reason ? ` · ${reason}` : ''),
+        });
+        html += `<div class="tl-round ${side}" style="left:${span.from.toFixed(3)}%;`
+              + `width:${(span.to - span.from).toFixed(3)}%"></div>`;
+        // The side swap (half-time, and each overtime half): a dashed divider
+        // in the gap before the first round on the new sides.
+        const swapAt = swapDividerPct(i);
+        if (swapAt != null) html += `<div class="tl-half" style="left:${swapAt.toFixed(3)}%"></div>`;
+    });
+    timelineSegs.innerHTML = html;
+}
 
-        const tick = document.createElement('div');
-        tick.className = 'seg-tick';
-        tick.style.left = pct + '%';
+/**
+ * The match's events on the bar, one element per event of every layer that is
+ * on: kills coloured by the killer's side, utility by the thrower's side, and
+ * the bomb's plant / defuse / detonation. Built as one HTML string - a match
+ * is ~1,000 markers and this runs again on every layer toggle.
+ */
+function buildTimelineEvents() {
+    const box = document.getElementById('timeline-events');
+    timelineShown = [];
+    if (!box) return;
+    if (!globalTicks.length) { box.innerHTML = ''; renderTimelineLayerChips(); return; }
+    if (!timelineEvents) {
+        timelineEvents = TimelineLogic.viewerEvents({
+            kills: allKills, shots: allShots, flashes: allFlashes, smokes: allSmokes,
+            he: allHE, infernos: allInfernos, bomb: allBomb,
+        }, {
+            roundAt: ChunksLogic.buildRoundLookup(allRounds),
+            isSwapped: r => isSwappedAtRound(r),
+        });
+    }
+    const ticks = tickNums();
+    let html = '';
+    for (const e of timelineEvents) {
+        if (!timelineLayers[e.layer]) continue;
+        const frac = TimelineLogic.fracOfTick(ticks, e.tick);
+        timelineShown.push({ frac, title: e.title });
+        html += `<i class="tl-ev g-${e.shape} ${e.side || 'unk'}" style="left:${(frac * 100).toFixed(3)}%"></i>`;
+    }
+    box.innerHTML = html;
+    renderTimelineLayerChips();
+}
 
-        const label = document.createElement('div');
-        label.className = 'seg-label';
-        label.style.left = pct + '%';
-        label.textContent = 'R' + round.round_num;
+/** The locked player's own kills (green) and deaths (red), taller than the
+ *  event layer and clickable to seek. Its own container, so locking a player
+ *  doesn't rebuild the ~1,000 event markers. */
+function buildTimelineHighlights() {
+    const box = document.getElementById('timeline-hl');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!lockedName || !globalTicks.length) return;
+    const ticks = tickNums();
+    for (const k of allKills) {
+        if (k.attacker_name !== lockedName && k.victim_name !== lockedName) continue;
+        const gf = TimelineLogic.indexOfTick(ticks, k.tick);
+        const m = document.createElement('div');
+        m.className = k.attacker_name === lockedName ? 'seg-hl seg-hl-kill' : 'seg-hl seg-hl-death';
+        m.style.left = TimelineLogic.fracOfTick(ticks, k.tick) * 100 + '%';
+        m.title = `${k.attacker_name || '?'} › ${k.victim_name || '?'}`;
+        m.style.cursor = 'pointer';
+        m.addEventListener('click', () => seekToGlobalFrame(gf));
+        box.appendChild(m);
+    }
+}
 
-        timelineSegs.appendChild(tick);
-        timelineSegs.appendChild(label);
+/** The layer toggles under the bar: glyph, name, how many there are. */
+function renderTimelineLayerChips() {
+    const row = document.getElementById('timeline-layers');
+    if (!row) return;
+    const counts = TimelineLogic.layerCounts(timelineEvents || []);
+    const glyph = { kills: 'kill', flashes: 'flash', smokes: 'smoke', he: 'he',
+                    molotovs: 'molotov', bomb: 'bomb-plant' };
+    row.innerHTML = TimelineLogic.LAYERS.map(l =>
+        `<button type="button" class="tl-layer${timelineLayers[l.key] ? ' on' : ''}" data-layer="${l.key}"`
+        + ` aria-pressed="${timelineLayers[l.key]}" title="Show ${l.label.toLowerCase()} on the timeline">`
+        + `<i class="tl-glyph g-${glyph[l.key]}"></i>${l.label} <b>${FmtLogic.num(counts[l.key])}</b></button>`
+    ).join('')
+        + '<span class="tl-sides" title="Marker colour is the side that did it">'
+        + '<i class="ct"></i>CT <i class="t"></i>T</span>';
+}
+
+function wireTimelineLayers() {
+    const row = document.getElementById('timeline-layers');
+    if (row) row.addEventListener('click', e => {
+        const b = e.target.closest('.tl-layer');
+        if (!b) return;
+        timelineLayers[b.dataset.layer] = !timelineLayers[b.dataset.layer];
+        try { localStorage.setItem(TIMELINE_LAYERS_KEY, JSON.stringify(timelineLayers)); }
+        catch (err) { /* storage blocked - the toggle still works this session */ }
+        buildTimelineEvents();
     });
 
-    // Kill markers - small neutral ticks for every kill in the match. When a
-    // player is locked, that player's kills/deaths get taller coloured markers
-    // (green = kill, red = death) so their impact reads along the timeline.
-    const total = globalTicks.length - 1;
-    for (const k of allKills) {
-        let gf = globalTicks.findIndex(g => g.tick >= k.tick);
-        if (gf === -1) gf = total;
-        const pct = total > 0 ? (gf / total) * 100 : 0;
-        if (pct < 0 || pct > 100) continue;
-        const m = document.createElement('div');
-        const isHl = lockedName && (k.attacker_name === lockedName || k.victim_name === lockedName);
-        m.className = !isHl ? 'seg-kill'
-            : (k.attacker_name === lockedName ? 'seg-hl seg-hl-kill' : 'seg-hl seg-hl-death');
-        m.style.left = pct + '%';
-        m.title = `${k.attacker_name || '?'} › ${k.victim_name || '?'}`;
-        if (isHl) { m.style.cursor = 'pointer'; m.addEventListener('click', () => seekToGlobalFrame(gf)); }
-        timelineSegs.appendChild(m);
-    }
+    // Hover readout. The markers are pointer-events:none so the bar still
+    // scrubs everywhere; instead the nearest drawn event within a few pixels
+    // of the cursor is named in a small tip above the bar.
+    const wrap = document.getElementById('timeline-wrap');
+    const tip  = document.getElementById('timeline-tip');
+    if (!wrap || !tip) return;
+    wrap.addEventListener('mousemove', e => {
+        const r = wrap.getBoundingClientRect();
+        if (!r.width) { tip.hidden = true; return; }
+        const x = e.clientX - r.left;
+        let best = null, bestD = 5;
+        for (const s of timelineShown) {
+            const d = Math.abs(s.frac * r.width - x);
+            if (d < bestD) { bestD = d; best = s; }
+        }
+        // No event under the cursor: name the round block it is over instead.
+        let text, at;
+        if (best) { text = best.title; at = best.frac * r.width; }
+        else {
+            const f = x / r.width;
+            const round = timelineRoundSpans.find(s => f >= s.from && f <= s.to);
+            if (!round) { tip.hidden = true; return; }
+            text = round.title; at = x;
+        }
+        tip.textContent = text;
+        tip.hidden = false;
+        // Kept inside the bar: a tip for an event at either end would
+        // otherwise hang off the page and push it sideways.
+        const w = tip.offsetWidth;
+        tip.style.left = Math.max(0, Math.min(r.width - w, at - w / 2)) + 'px';
+    });
+    wrap.addEventListener('mouseleave', () => { tip.hidden = true; });
 }
 
 // ─── Canvas Scoreboard (round wins) ──────────────────────────────────────
@@ -2182,3 +2513,5 @@ function roundRect(ctx, x, y, w, h, r) {
     ctx.quadraticCurveTo(x, y, x + r, y);
     ctx.closePath();
 }
+// Last, so every `let` the timeline handlers read has been initialised.
+wireTimelineLayers();

@@ -219,5 +219,19 @@ const full = {
     lacks(h, 'undefined', 'no undefined leaks into the markup');
 }
 
+{
+    // Delete is opt-in: no existing list grows a 🗑 by accident, and a row
+    // without an id (anything but a saved custom clip) never offers one.
+    const clip = { type: 'custom', id: 'a1b2"c3', round: 4, tick: 100, start_tick: 100, end_tick: 900,
+                   label: 'entry', detail: '12.5 s · POV alpha', player: 'alpha', match: 'm.json' };
+    lacks(M.rowHtml(clip), 'mr-delete-btn', 'the default action list has no delete');
+    const h = M.rowHtml(clip, { actions: ['record', 'delete'], showType: true });
+    has(h, 'class="mr-delete-btn"', 'delete renders when asked for');
+    has(h, 'data-id="a1b2&quot;c3"', 'with its id, escaped');
+    has(h, '>Clip<', 'the custom type has a label');
+    lacks(M.rowHtml({ ...clip, id: null }, { actions: ['delete'] }), 'mr-delete-btn',
+          'a row with no id offers no delete');
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

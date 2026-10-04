@@ -48,7 +48,13 @@
 }
 .ow-moment .m-round,  .hl-row .m-round  { color: var(--dimmer); min-width: 2.6em; font-size: .9em; }
 .ow-moment .m-label,  .hl-row .m-label  { color: var(--text);   min-width: 8.2em; }
-.ow-moment .m-detail, .hl-row .m-detail { color: var(--dim);    flex: 1; min-width: 0; }
+/* The detail takes the row's free space, but from a BASIS of 8em, not 0:
+   flex-wrap breaks a line on an item's basis, so with `flex: 1` (basis 0) a
+   narrow row squeezed "opening duel, headshot" into 20px beside the other
+   cells and the words spilled out past the row - enough to push a 640px page
+   sideways. With a basis it drops to its own line instead. overflow-wrap is
+   the last guard for a single token wider than any line. */
+.ow-moment .m-detail, .hl-row .m-detail { color: var(--dim); flex: 1 1 8em; min-width: 0; overflow-wrap: anywhere; }
 .ow-moment .m-match,  .hl-row .m-match  { color: var(--dimmer); font-size: .9em; white-space: nowrap; }
 /* Name is tinted by FIXED team identity (team 1 = first-half CT), not the side
    the player happens to be on that round - same convention as the viewer's
@@ -81,38 +87,79 @@
 .ow-moment .m-with .team2, .hl-row .m-with .team2,
 .ow-moment .m-other .team2, .hl-row .m-other .team2 { color: var(--t); }
 
-/* Moment-kind chip. One palette for every surface that shows moments. */
+/* Moment-kind colours. ONE palette for every surface that shows a moment:
+   the row's kind chip below and the analyser's timeline markers
+   (multi.js buildMomentMarks, `var(--kind-<kind>)`). They were only the chip's
+   until the markers needed them, and a second copy is the drift this file was
+   created to end.
+   - death: the analyser materialises a kill twice, once from the attacker's
+     side and once from the victim's, so "death" is a moment kind here, not a
+     failure.
+   - trade/support/execute/crossfire: moments two players made together, so
+     they share a palette distinct from the single-player kinds.
+   - kill, round and the four utility kinds had no chip colour (the chip draws
+     them --dim). They have colours here so the timeline can tell them apart.
+   What has to differ is kinds that land on ONE timeline together, and one
+   query is one unit: duel (kill + death), utility (smoke / molotov / flash /
+   HE) and teamplay (trade / support / execute / crossfire). So kill is
+   neutral white against death red, and the utility four are four different
+   hues - grey, orange, yellow, magenta. They are deliberately NOT the
+   replayer's grenade colours (viewer.js GRENADE_COLORS): those are pale
+   yellow, pale green and two near-identical oranges, and on a 3px marker two
+   close hues read as one colour. */
+:root {
+    --kind-kill:        #e6edf5;
+    --kind-death:       #ff7a7a;
+    --kind-clutch:      var(--win);
+    --kind-multikill:   #f0b429;
+    --kind-impact_kill: var(--accent);
+    --kind-trade:       #7ad1ff;
+    --kind-support:     #b58cff;
+    --kind-execute:     #ffa64d;
+    --kind-crossfire:   #5fd0c0;
+    --kind-smoke:       #b4bfcc;
+    --kind-flash:       #ffe14d;
+    --kind-he:          #ff5ec8;
+    --kind-molotov:     #ff8a1f;
+    --kind-round:       var(--dim);
+}
+
+/* Moment-kind chip. */
 .hl-type {
     font-family: var(--font-ui); font-size: .82em; letter-spacing: 1px;
     text-transform: uppercase; padding: .25em .55em;
     border: 1px solid var(--border); border-radius: var(--radius-sm);
     color: var(--dim); white-space: nowrap; min-width: 6.6em; text-align: center;
 }
-.hl-type.clutch     { color: var(--win); border-color: rgba(61,220,132,.5); }
-.hl-type.multikill  { color: #f0b429;    border-color: rgba(240,180,41,.5); }
-.hl-type.impact_kill { color: var(--accent); border-color: rgba(0,194,255,.45); }
-/* The analyser materialises a kill twice - once from the attacker's side and
-   once from the victim's - so "death" is a moment kind here, not a failure. */
-.hl-type.death      { color: #ff7a7a;    border-color: rgba(255,122,122,.45); }
-/* Teamplay kinds - moments two players made together, so they share a palette
-   distinct from the single-player ones above. */
-.hl-type.trade      { color: #7ad1ff;    border-color: rgba(122,209,255,.45); }
-.hl-type.support    { color: #b58cff;    border-color: rgba(181,140,255,.45); }
-.hl-type.execute    { color: #ffa64d;    border-color: rgba(255,166,77,.5); }
-.hl-type.crossfire  { color: #5fd0c0;    border-color: rgba(95,208,192,.45); }
+.hl-type.clutch, .hl-type.multikill, .hl-type.impact_kill, .hl-type.death,
+.hl-type.trade, .hl-type.support, .hl-type.execute, .hl-type.crossfire {
+    color: var(--kc); border-color: color-mix(in srgb, var(--kc) 48%, transparent);
+}
+.hl-type.clutch      { --kc: var(--kind-clutch); }
+.hl-type.multikill   { --kc: var(--kind-multikill); }
+.hl-type.impact_kill { --kc: var(--kind-impact_kill); }
+.hl-type.death       { --kc: var(--kind-death); }
+.hl-type.trade       { --kc: var(--kind-trade); }
+.hl-type.support     { --kc: var(--kind-support); }
+.hl-type.execute     { --kc: var(--kind-execute); }
+.hl-type.crossfire   { --kc: var(--kind-crossfire); }
 
 /* ── Row buttons ───────────────────────────────────────────────────────── */
 .ir-toggle,
 .clip-record-btn,
 .clip-close-btn,
-.mr-overlay-btn {
+.mr-overlay-btn,
+.mr-delete-btn {
     font-family: var(--font-ui); font-size: .9em;
     background: none; border: 1px solid var(--border); border-radius: var(--radius-sm);
     padding: .25em .6em; cursor: pointer; white-space: nowrap;
 }
 .ir-toggle { color: var(--accent); }
 .ir-toggle:hover { border-color: var(--accent); }
-.clip-record-btn, .clip-close-btn, .mr-overlay-btn { color: var(--dim); }
+.clip-record-btn, .clip-close-btn, .mr-overlay-btn, .mr-delete-btn { color: var(--dim); }
+/* Delete is the one destructive action a row offers (saved custom clips only). */
+.mr-delete-btn:hover { border-color: var(--loss); color: var(--loss); }
+.mr-delete-btn:disabled { opacity: .5; cursor: default; }
 .clip-record-btn:hover, .mr-overlay-btn:hover { border-color: var(--accent); color: var(--text); }
 .clip-record-btn:disabled, .mr-overlay-btn:disabled { opacity: .5; cursor: default; }
 /* A recorded clip shorter than the tick window it is filed under. The pair of
@@ -126,6 +173,17 @@
    successful re-record. */
 .clip-record-btn.clip-short::after { content: " ⚠"; }
 .clip-close-btn:hover { color: var(--loss); border-color: var(--loss); }
+/* "in 2D Player" is a link (it opens a new tab) but sits in the button row, so
+   it takes the buttons' shape - it used to be bare blue underlined-on-hover
+   text among bordered buttons. Specificity has to beat `.ow-moment a`. */
+.ow-moment a.mr-viewer-btn, .hl-row a.mr-viewer-btn {
+    display: inline-block; font-family: var(--font-ui); font-size: .9em; line-height: normal;
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: .25em .6em; color: var(--dim);
+}
+.ow-moment a.mr-viewer-btn:hover, .hl-row a.mr-viewer-btn:hover {
+    text-decoration: none; border-color: var(--accent); color: var(--text);
+}
 
 /* ── The media strip under a row ───────────────────────────────────────── */
 .ow-media, .hl-media {

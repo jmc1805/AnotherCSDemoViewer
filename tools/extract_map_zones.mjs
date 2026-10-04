@@ -220,9 +220,15 @@ function extractMap(map) {
         console.log(`FAIL  ${map}  Source2Viewer-CLI failed: ${e.message}`);
         return null;
     }
-    if (!fs.existsSync(entsFile)) { console.log(`FAIL  ${map}  no entity lump in the extraction`); return null; }
+    // Source2Viewer-CLI 19.x treats -o as a DIRECTORY for VPK input and writes
+    // <entsFile>/maps/<map>/entities/default_ents.vents; older builds wrote the
+    // file itself. Accept both (same fix as internal/assets/mapzone.go).
+    const nestedEnts = path.join(entsFile, 'maps', map, 'entities', 'default_ents.vents');
+    const entsPath = fs.existsSync(entsFile) && fs.statSync(entsFile).isFile() ? entsFile
+        : fs.existsSync(nestedEnts) ? nestedEnts : null;
+    if (!entsPath) { console.log(`FAIL  ${map}  no entity lump in the extraction`); return null; }
 
-    const places = parseEnvCsPlaces(fs.readFileSync(entsFile, 'utf8'));
+    const places = parseEnvCsPlaces(fs.readFileSync(entsPath, 'utf8'));
     const zones = [];
     let missingModel = 0, rotated = 0;
     for (const p of places) {

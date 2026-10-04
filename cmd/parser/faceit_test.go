@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 // The header samples are the real server names from this repo's corpus - the
 // only place a demo says where it was played.
@@ -27,14 +30,40 @@ func TestModeFromHeader(t *testing.T) {
 	}
 }
 
+func TestServerFromHeader(t *testing.T) {
+	// Every real header carries this stamp, whoever ran the server.
+	const stamp = `valve_demo_2b$8e9d71ab-04a1-4c01-bb61-acfede27c046h`
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{"valve mm", `PBDEMS2 =Valve Counter-Strike 2 eu_west Server (srcds210-fra2.272.202)"SourceTV Demo*` + stamp, "valve"},
+		{"valve premier", `Valve Counter-Strike 2 Premier eu_west Server` + stamp, "valve"},
+		{"faceit", `PBDEMS2 FACEIT.com register to play here"SourceTV Demo*` + stamp, "faceit"},
+		{"esl", `PBDEMS2 ESL Match Server #2"SourceTV Demo*` + stamp, "other"},
+		{"empty", "", "other"},
+	}
+	for _, c := range cases {
+		if got := serverFromHeader(c.content); got != c.want {
+			t.Errorf("%s: serverFromHeader(%q) = %q, want %q", c.name, c.content, got, c.want)
+		}
+	}
+}
+
 func TestFaceitMatchID(t *testing.T) {
 	cases := []struct {
 		name string
 		path string
 		want string
 	}{
-		{"the reference demo",
-			`C:\data\demos\1-8556a3f2-3a9e-4f07-84dc-9a2a99f60cb4-1-1.dem`,
+		// Built with this OS's own separator, not written as a Windows
+		// literal: off Windows a backslash is not a separator, so
+		// filepath.Base returned the whole string and this case could never
+		// pass there (CLAUDE.md, "Keep every test platform-neutral"). Found by
+		// tools/linuxtest, the first thing to run cmd/parser's tests on Linux.
+		{"the reference demo, as a full native path",
+			filepath.Join("data", "demos", "1-8556a3f2-3a9e-4f07-84dc-9a2a99f60cb4-1-1.dem"),
 			"1-8556a3f2-3a9e-4f07-84dc-9a2a99f60cb4"},
 		{"posix path",
 			"/data/demos/1-8556a3f2-3a9e-4f07-84dc-9a2a99f60cb4-1-1.dem",

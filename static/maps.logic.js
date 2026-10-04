@@ -10,7 +10,7 @@
  *              `canonical()` folds every legacy spelling onto it.
  *   label      what a human reads: "Dust 2", "Office", "Baggage".
  *
- * Mirrors maps.py, which does the same job server-side; the alias and label
+ * Mirrors internal/maps, which does the same job server-side; the alias and label
  * tables are duplicated there on purpose (the browser cannot import Python),
  * so a change here needs the same change there. test/maps.logic.test.mjs and
  * test/maps_test.py assert the two agree.

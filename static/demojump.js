@@ -3,7 +3,7 @@
  *
  * POSTs /demo/watch, which launches the original .dem in CS2 - plain, with no
  * HLAE and nothing injected - and then drives the game to the moment over its
- * own console socket, with a key bind as the fallback (see clip_record.py's
+ * own console socket, with a key bind as the fallback (see internal/cliprecord's
  * watch mode). Four callers share it: the match page's kill log, its Highlights rows, its
  * Overwatch moment rows, and the 2D replayer's control bar - so the
  * disabled-while-launching handling and the result message live here once
@@ -12,6 +12,11 @@
  * The result is a transient toast rather than inline text: the replayer's
  * control bar has nowhere to put a message, and a launch takes a few seconds
  * during which the page the user clicked from may well be scrolled away.
+ *
+ * The POST only starts the jump. Its reply carries a job id, and the toast
+ * follows GET /demo/watch/status/<id> until CS2 itself confirms the seek
+ * (✓) or the server gives up (✗, with what to do in game). The POST's own
+ * message is only the intention, so it is never shown as the result.
  *
  *   DemoJump.launch({ match, tick, focusPlayer, button })
  *
@@ -24,7 +29,31 @@ const DemoJump = (() => {
     let toastEl = null;
     let toastTimer = null;
 
-    function toast(message, isError) {
+    // The launch reply only says what is being attempted; the job behind it
+    // says how it went, once CS2 itself has confirmed the jump (or not). The
+    // toast follows the newest click's job - an older one a newer click
+    // superseded stops quietly.
+    const POLL_MS = 1500;
+    const POLL_GIVE_UP_MS = 10 * 60 * 1000;   // the server always ends a job well before this
+    let activeJob = null;
+
+    function follow(jobId, startedAt) {
+        if (activeJob !== jobId) return;
+        if (Date.now() - startedAt > POLL_GIVE_UP_MS) return;
+        fetch('/demo/watch/status/' + encodeURIComponent(jobId))
+            .then(r => r.json())
+            .then(d => {
+                if (activeJob !== jobId) return;
+                if (!d.ok || d.state === 'superseded') return;   // forgotten, or replaced
+                const done = d.state === 'done', failed = d.state === 'failed';
+                toast((done ? '✓ ' : failed ? '✗ ' : '⏳ ') + d.message, failed, !(done || failed));
+                if (!(done || failed)) setTimeout(() => follow(jobId, startedAt), POLL_MS);
+            })
+            .catch(() => setTimeout(() => follow(jobId, startedAt), POLL_MS * 2));
+    }
+
+    // sticky: an in-progress message stays up until the next update replaces it.
+    function toast(message, isError, sticky) {
         if (!toastEl) {
             toastEl = document.createElement('div');
             toastEl.className = 'demojump-toast';
@@ -43,9 +72,10 @@ const DemoJump = (() => {
         toastEl.style.color = isError ? '#ff8892' : '#c8d4e0';
         toastEl.textContent = message;
         clearTimeout(toastTimer);
+        if (sticky) return;
         // Errors are the ones worth reading (usually "not configured" with a
-        // pointer to Settings), so they linger; a success message is just an
-        // acknowledgement that CS2 is starting.
+        // pointer to Settings, or what to do in game when a jump failed), so
+        // they linger; a success message is just an acknowledgement.
         toastTimer = setTimeout(() => { toastEl.style.display = 'none'; },
                                 isError ? 15000 : 9000);
     }
@@ -72,10 +102,13 @@ const DemoJump = (() => {
         })
             .then(r => r.json())
             .then(d => {
-                toast(d.ok ? d.message : d.error, !d.ok);
+                const id = d.ok ? (d.job_id || null) : null;
+                activeJob = id;
+                toast(d.ok ? '⏳ ' + d.message : d.error, !d.ok, !!id);
+                if (id) { const t0 = Date.now(); setTimeout(() => follow(id, t0), POLL_MS); }
                 done();
             })
-            .catch(() => { toast('Could not reach the server.', true); done(); });
+            .catch(() => { activeJob = null; toast('Could not reach the server.', true); done(); });
     }
 
     return { launch, toast };

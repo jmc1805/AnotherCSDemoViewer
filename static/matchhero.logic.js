@@ -14,7 +14,7 @@
 
     // Competitive / Wingman skill-group names, indexed by rank so index 0 is
     // the "Unranked" placeholder and rank n sits at index n. Mirrored
-    // server-side by match_summary.py's _COMP_RANK_NAMES; the two are
+    // server-side by internal/matchsummary's CompRankNames; the two are
     // duplicated because the browser cannot import Python, and
     // test/matchhero.logic.test.mjs asserts they still agree.
     const CS_SKILL_GROUPS = ['Unranked','Silver I','Silver II','Silver III','Silver IV',
@@ -26,7 +26,7 @@
     // CS2 Premier rating colour tiers (the in-game rating badge colours), as
     // CSS class names. One definition for every page that paints a rating -
     // the match page's rank chips, the matches dashboard's Avg Rank column -
-    // and mirrored server-side by app.py's _ow_band_tier() for Overwatch's
+    // and mirrored server-side by internal/webserver's owBandTier() for Overwatch's
     // rank bands, which colour ranges rather than single ratings.
     function premierTier(rating) {
         const r = rating || 0;

@@ -18,7 +18,7 @@
  * DOM glue (mount/record/poll/wire) lives in static/momentrow.js.
  *
  * A "row" is the object shape /match/highlights and /player/<name>/highlights
- * already return, which analysis/highlights.py produces:
+ * already return, which internal/analysis/highlights produces:
  *
  *   { type, round, tick, start_tick, end_tick, label, detail,
  *     player, team, match, clip_url }
@@ -39,6 +39,7 @@
         flash: 'Flash', smoke: 'Smoke', molotov: 'Molotov', he: 'HE',
         bomb_plant: 'Plant', defuse: 'Defuse',
         support: 'Support', execute: 'Execute', crossfire: 'Crossfire',
+        custom: 'Clip',
     };
 
     // How the second player relates to the subject, per kind. A death is "by"
@@ -96,7 +97,9 @@
      *                 coexist on one page; ids must not collide)
      *   index       - row index, appended to idPrefix
      *   matchFile   - page-level fallback when a row carries no `match`
-     *   actions     - subset of ['preview','record','demo','viewer','overlay']
+     *   actions     - subset of ['preview','record','demo','viewer','overlay',
+     *                 'delete']. 'delete' is opt-in and needs `row.id` (a saved
+     *                 custom clip); MomentRow.wire hands it to opts.onDelete.
      *   showType    - render the type chip
      *   showMatch   - render a match column (cross-match lists)
      *   showPlayer  - render the player column (multi-player lists)
@@ -161,7 +164,7 @@
             // of the two boxes is that they show the same moment at the same
             // length, so a clip that silently doesn't is worse than no clip:
             // it is marked on the button, before it is even opened, and the
-            // box itself carries the numbers. See app.py's _with_clip_urls.
+            // box itself carries the numbers. See internal/webserver's withClipURLs.
             //
             // The visible marker is drawn by CSS from the `clip-short` class,
             // NOT written into the label: ClipBox.prime/show/close each reset
@@ -189,11 +192,14 @@
                 + (focus ? ' from ' + esc(focus) + '’s point of view' : '')
                 + ' by itself; F8 in game jumps manually">🎮 in CS2</button>');
         if (hasTick(row) && has('viewer'))
-            btns.push('<a href="' + viewerUrl(row, o.matchFile) + '" target="_blank"'
+            btns.push('<a class="mr-viewer-btn" href="' + viewerUrl(row, o.matchFile) + '" target="_blank"'
                 + ' title="Open this moment in the 2D replayer">▶ in 2D Player</a>');
         if (has('overlay'))
             btns.push('<button type="button" class="mr-overlay-btn" data-mid="' + mid + '"'
                 + ' title="Add this moment to the map overlay">+ overlay</button>');
+        if (has('delete') && row.id != null)
+            btns.push('<button type="button" class="mr-delete-btn" data-mid="' + mid + '"'
+                + ' data-id="' + esc(row.id) + '" title="Delete this saved clip">🗑</button>');
 
         return '<div class="hl-item" data-idx="' + idx + '" data-mid="' + mid + '">'
             + '<div class="ow-moment">'

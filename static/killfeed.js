@@ -12,6 +12,15 @@
  * `noscope`, `attacker_air`, `suicide`, `assister_name`, `assist_flash`) are
  * additive parser fields - absent on kills from data parsed before this feature,
  * so every lookup below guards with `k.field` and just omits the chip.
+ *
+ * Two optional per-kill fields, set only by the analyser (multi.js):
+ *   `focus`    - a kill a search result put on the map. Drawn on CS2's own
+ *                "your kill" plate (dark fill, red outline), kept in the feed
+ *                ahead of unrelated kills and held longer (killfeed.logic.js).
+ *                Every other row is drawn exactly as before.
+ *   `tag`/`tagColor` - which overlaid round the kill is from ("R7"), first on
+ *                the row in that round's colour.
+ * The replayer sets neither, so its feed is unchanged.
  */
 (function () {
     'use strict';
@@ -19,6 +28,9 @@
         maxRows: 6,
         holdTicks: 192,     // fully opaque window (~3 s @ 64 Hz)
         fadeTicks: 384,     // gone by here (~6 s)
+        focusExtraTicks: 128, // a focused kill holds ~2 s longer (~5 s opaque)
+        focusPlate: 'rgba(0,0,0,0.6)',
+        focusEdge: '#e0343a',   // CS2's red outline on a kill that involves you
         margin: 10,
         rowH: 20,
         font: 'bold 12px ' + FmtLogic.FONT_NARROW,
@@ -56,16 +68,10 @@
         if (!kills || !kills.length) return;
         const label = opts.weaponLabel || ((w) => (w || '').replace('weapon_', ''));
 
-        // Collect the last maxRows kills still within the fade window (newest last).
-        const rows = [];
-        for (let i = kills.length - 1; i >= 0 && rows.length < o.maxRows; i--) {
-            const age = tick - kills[i].tick;
-            if (age < 0) continue;
-            if (age > o.fadeTicks) break;
-            rows.push(kills[i]);
-        }
+        // The last maxRows kills still fading in, focused ones first to keep
+        // their slot (killfeed.logic.js); oldest first, as before.
+        const rows = KillFeedLogic.pickRows(kills, tick, o);
         if (!rows.length) return;
-        rows.reverse();
 
         ctx.save();
         ctx.textBaseline = 'middle';
@@ -77,9 +83,7 @@
         // push it down (e.g. below a top-right minimap) via o.top.
         const top = o.top != null ? o.top : o.margin;
         rows.forEach((k, idx) => {
-            const age = tick - k.tick;
-            const alpha = age <= o.holdTicks ? 1
-                : Math.max(0, 1 - (age - o.holdTicks) / (o.fadeTicks - o.holdTicks));
+            const alpha = KillFeedLogic.alphaAt(k, tick, o);
             if (alpha <= 0) return;
             const y = top + o.rowH * idx + o.rowH / 2;
 
@@ -92,6 +96,9 @@
                 if (seg) segs.push(Object.assign({ color }, seg));
                 return !!seg;
             };
+
+            // Which overlaid round the kill is from, when there are several.
+            if (k.tag) pushText(k.tag, k.tagColor || tagCol);
 
             if (k.suicide) {
                 const vName = k.victim_name || '?';
@@ -129,6 +136,16 @@
 
             const total = segs.reduce((sum, s) => sum + s.w, 0) + gap * (segs.length - 1);
             let x = canvasW - o.margin - total;
+            if (k.focus) {
+                // The plate sits in the margin's padding, so a focused row
+                // lines up with the others instead of being pushed left.
+                const padX = 5, h = o.rowH - 3;
+                ctx.globalAlpha = alpha;
+                ctx.fillStyle = o.focusPlate;
+                ctx.fillRect(x - padX, y - h / 2, total + padX * 2, h);
+                ctx.strokeStyle = o.focusEdge; ctx.lineWidth = 1.5;
+                ctx.strokeRect(x - padX, y - h / 2, total + padX * 2, h);
+            }
             segs.forEach((s) => {
                 ctx.globalAlpha = alpha * (s.alphaMul || 1);
                 if (s.img) ctx.drawImage(s.img, x, y - s.h / 2, s.w, s.h);
