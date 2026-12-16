@@ -47,9 +47,11 @@
     const UNIT_PLURAL = {
         kill: 'kills', death: 'deaths', duel: 'duels (both sides)',
         clutch: 'clutches', multikill: 'multi-kills', utility: 'utility',
-        flash: 'flashes', round: 'rounds',
+        flash: 'flashes', smoke: 'smokes', he: 'HE grenades', molotov: 'molotovs',
+        round: 'rounds',
         trade: 'trades', support: 'flash supports', execute: 'executes',
         crossfire: 'crossfires', teamplay: 'teamplay moments',
+        position: 'zone visits',
     };
 
     function unitLabel(unit) {
@@ -460,7 +462,11 @@
         if (node.op === 'is') return (node.v === false ? 'not ' : '') + label;
         if (node.op === 'exists') return label + ' is set';
         if (node.op === 'between' && Array.isArray(node.v)) return label + ' ' + node.v[0] + '–' + node.v[1];
-        const v = Array.isArray(node.v) ? node.v.join(', ') : node.v;
+        // A field may carry a display formatter (the Zone field: "BombsiteB"
+        // → "B Site"); the value in the spec stays as it is.
+        const fmt = (fields && fields[node.f] && typeof fields[node.f].valueLabel === 'function')
+            ? fields[node.f].valueLabel : (x => x);
+        const v = Array.isArray(node.v) ? node.v.map(fmt).join(', ') : fmt(node.v);
         return label + ' ' + (OP_TEXT[node.op] || node.op) + ' ' + v;
     }
 

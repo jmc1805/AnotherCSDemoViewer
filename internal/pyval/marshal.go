@@ -15,18 +15,16 @@ import (
 // Marshal encodes a Go value (structs with json tags included) the way
 // encoding/json does - same field names, omitempty, embedded-struct
 // flattening, nil slices as null, sorted map keys - with one difference: a
-// float64 is written the way Python writes a float ("524.0", never "524").
+// float64 is written with FloatRepr ("524.0", never "524").
 //
-// Why it exists (found in Phase 4): the Python server reads the caches the
-// Go server writes (.moments.json, .overwatch.json, .utility.json) and vice
-// versa, and encoding/json drops the ".0" from every integral float, so a
-// value Python had always seen as 524.0 came back as the int 524 - which a
-// template then prints as "524". Every float field in the Go analysis
-// structs is a Python float in the original, so writing them Python's way
-// keeps the int/float distinction intact in both directions.
+// The analysis caches (.moments.json, .overwatch.json, .utility.json) are
+// written with it. encoding/json drops the ".0" from every integral float,
+// so a float field holding 524.0 would be read back as the int 524 and a
+// template would print "524"; keeping the ".0" keeps the int/float
+// distinction across a write and a read.
 //
-// Separators follow json.dump's defaults (", " and ": ") and strings are
-// ensure_ascii, as json.dump writes them.
+// Separators are json.dump's defaults (", " and ": ") and strings are
+// ensure_ascii.
 func Marshal(v any) ([]byte, error) {
 	var b strings.Builder
 	if err := encodeValue(&b, reflect.ValueOf(v)); err != nil {

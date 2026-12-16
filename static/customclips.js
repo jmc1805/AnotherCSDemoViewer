@@ -37,6 +37,7 @@ const CustomClips = (() => {
                     url: row.clip_url,
                     recordBtn: root.querySelector('.clip-record-btn[data-rid="' + mid + '"]'),
                     closeBtn: root.querySelector('.clip-close-btn[data-rid="' + mid + '"]'),
+                    deleteBtn: root.querySelector('.clip-delete-btn[data-rid="' + mid + '"]'),
                 });
             }
             return mid;

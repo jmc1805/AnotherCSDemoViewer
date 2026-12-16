@@ -3,12 +3,17 @@
  * empty-map card say (drawn by static/multi.js).
  *
  * The page has four parts that users could not connect: WHICH matches (the
- * scope bar), WHAT to find (the Find tab), the RESULTS (a list below the map
- * and the playback bar, usually off-screen) and what is ON THE MAP (rounds,
- * only ever put there by an explicit overlay). A query never touches the map by
- * itself, so someone who filtered and watched the canvas saw nothing happen.
- * The strip states each step's live value, and marks the step that is waiting
- * on the user as `next`.
+ * Matches tab), WHAT to find (the Find tab), the RESULTS (a list below the map
+ * and the playback bar, usually off-screen) and the INSIGHT drawn from them (a
+ * breakdown, a heatmap, rounds replayed on the map - none of which happens by
+ * itself). The strip states each step's live value, and marks the step that is
+ * waiting on the user as `next`. Step 4 keeps its old key, `map`.
+ *
+ * Also the Find tab's presentation rules: how the server's flat
+ * unit list is grouped (unitGroups), which facet groups show and in what order
+ * (facetPlan), the Ahead / Even / Behind "Numbers" chips, and the Insight bar's
+ * breakdown chips (insightDims). All client-side: the server's field
+ * registry stays as it is.
  *
  * Pure (no DOM), so the wording and the state rules are unit-tested under node
  * (test/analyserflow.logic.test.mjs).
@@ -76,18 +81,22 @@
                 : { text: 'nothing matches', state: 'warn' };
         results.title = 'Every moment that answers the question - listed below the map.';
 
+        // Step 4 is "Insight": a breakdown table, a heatmap and/or rounds
+        // replayed on the map. Any one of them answers it.
+        const by = s.groupByLabel ? 'by ' + String(s.groupByLabel).toLowerCase() : '';
+        let drawn = '';
+        if (rounds) drawn = plural(rounds, 'round') + (s.heatOn ? ' + heatmap' : '');
+        else if (s.heatOn) drawn = 'heatmap';
         let map;
-        if (rounds) {
-            map = { text: plural(rounds, 'round') + (s.heatOn ? ' + heatmap' : ''), state: 'done' };
-        } else if (s.heatOn) {
-            map = { text: 'heatmap', state: 'done' };
+        if (by || drawn) {
+            map = { text: [by, drawn].filter(Boolean).join(' · '), state: 'done' };
         } else if (total) {
-            map = { text: 'empty - overlay results', state: 'next' };
+            map = { text: 'pick one - breakdown, heatmap, replay', state: 'next' };
         } else {
             map = { text: 'empty', state: 'idle' };
         }
-        map.title = 'What is drawn on the map. Rounds get here from a result\'s + overlay, '
-                  + '+ Overlay all, or by hand in the Map rounds tab.';
+        map.title = 'Turn the results into insight: break them down by player, weapon, zone…, '
+                  + 'paint them on the map as a heatmap, or replay their rounds on the map.';
 
         return { find, results, map };
     }
@@ -135,7 +144,7 @@
      * first thing on the page was a wall, not a starting point, so the rest
      * sit behind one "more" chip. One per kind of question: an opening duel,
      * a trade, a weapon, a clutch, a pair of players. The server's PRESETS
-     * list itself is unchanged (it is pinned by a recorded-oracle test).
+     * list itself stays as it is.
      */
     const FEATURED_PRESETS = ['opening_lost', 'untraded_deaths', 'awp_kills', 'clutches', 'nemesis'];
 
@@ -205,8 +214,8 @@
      * The flags are duel attributes (headshot, wallbang, opening...) and most
      * moment kinds never carry them - on a flash, round or execute query 8 of
      * the 10 flags matched nothing either way, so one click emptied the
-     * result. The field registry has no per-unit applicability (and is pinned
-     * by a recorded-oracle test), so the rows answer it: a flag is offered
+     * result. The field registry has no per-unit applicability, so the rows
+     * answer it: a flag is offered
      * when some row carries that attribute at all, true or false. A flag
      * already in the query is always offered, or it could not be cleared -
      * which matters most exactly when it has just emptied the result.
@@ -354,7 +363,213 @@
         return out;
     }
 
+    // ── The Find tab's "What" ────────────────────────────────────────────────
+    // The server ships 14 units in one flat list, and three of
+    // them - kills, deaths, duels - are one question asked from two sides. The
+    // tab shows one button per GROUP, and a sub-switch where a group has
+    // variants. The spec still carries the plain server unit, so ?q= links are
+    // unchanged. The first sub of a group is what clicking the group picks.
+
+    const UNIT_GROUPS = [
+        { id: 'duel', label: 'Duels', subs: [
+            { unit: 'kill', label: 'Kills' }, { unit: 'death', label: 'Deaths' }, { unit: 'duel', label: 'Both' }] },
+        { id: 'utility', label: 'Utility', subs: [
+            { unit: 'utility', label: 'All' }, { unit: 'smoke', label: 'Smokes' },
+            { unit: 'flash', label: 'Flashes' }, { unit: 'he', label: 'HE' },
+            { unit: 'molotov', label: 'Molotovs' }] },
+        { id: 'clutch', label: 'Clutches', subs: [{ unit: 'clutch', label: 'Clutches' }] },
+        { id: 'multikill', label: 'Multi-kills', subs: [{ unit: 'multikill', label: 'Multi-kills' }] },
+        { id: 'teamplay', label: 'Teamplay', subs: [
+            { unit: 'teamplay', label: 'All' }, { unit: 'trade', label: 'Trades' },
+            { unit: 'support', label: 'Flash support' }, { unit: 'execute', label: 'Executes' },
+            { unit: 'crossfire', label: 'Crossfires' }] },
+        { id: 'position', label: 'Zone visits', subs: [{ unit: 'position', label: 'Zone visits' }] },
+        { id: 'round', label: 'Rounds', subs: [{ unit: 'round', label: 'Rounds' }] },
+    ];
+
+    /**
+     * The groups to draw for the units the server offers: groups whose subs
+     * the server does not ship are trimmed (a group with none left is
+     * dropped), and any server unit no group knows becomes a one-off group of
+     * its own - a new unit shows up as a button rather than vanishing.
+     * @param {string[]} units  the server's unit names
+     * @returns {Array<{id, label, subs: Array<{unit, label}>}>}
+     */
+    function unitGroups(units) {
+        const have = new Set(units || []);
+        const out = [];
+        const known = new Set();
+        UNIT_GROUPS.forEach(g => {
+            const subs = g.subs.filter(s => have.has(s.unit));
+            g.subs.forEach(s => known.add(s.unit));
+            if (subs.length) out.push({ id: g.id, label: g.label, subs });
+        });
+        (units || []).forEach(u => {
+            if (!known.has(u)) out.push({ id: u, label: u, subs: [{ unit: u, label: u }] });
+        });
+        return out;
+    }
+
+    /** The group a unit belongs to (`unit` itself when no group knows it). */
+    function unitGroupOf(unit) {
+        const g = UNIT_GROUPS.find(x => x.subs.some(s => s.unit === unit));
+        return g ? g.id : unit;
+    }
+
+    // Units that are exactly one moment kind: a "Moment type" facet on them is
+    // one chip saying what the unit already says.
+    const SINGLE_KIND = ['kill', 'death', 'duel', 'clutch', 'multikill', 'flash', 'smoke', 'he',
+                         'molotov', 'round', 'trade', 'support', 'execute', 'crossfire', 'position'];
+
+    // Facet dimensions the Find tab never shows, each because something else
+    // on the page asks the same question better:
+    //   by_map, by_match  - which matches is the Matches tab's job (scope)
+    //   by_site           - Zone already has "A Site" / "B Site", finer
+    //   by_situation      - 25 "3v5" chips; Numbers (ahead/even/behind) instead
+    //   by_mate, by_opp   - the Players picker's with / against roles
+    // The server still sends them and still accepts their
+    // conditions, so an old ?q= keeps working and shows as an active chip.
+    const FIND_HIDDEN = ['by_map', 'by_match', 'by_site', 'by_situation', 'by_mate', 'by_opp'];
+
+    // The order the remaining groups are drawn in - roughly "what was it,
+    // where, when, under what conditions". 'numbers' is the synthetic Ahead /
+    // Even / Behind group, standing in for the hidden by_situation chips.
+    const FIND_ORDER = ['by_weapon', 'by_weapon_class', 'by_zone', 'by_side', 'by_team',
+                        'by_phase', 'numbers', 'by_buy', 'by_kind', 'by_player'];
+
+    /**
+     * Which facet groups the Find tab shows, in order.
+     * @param {string[]} keys  facet keys the server returned for this result
+     * @param {string} unit
+     * @param {Object} [opts]
+     * @param {boolean} [opts.pickerCoversAll]  the Players picker lists everyone
+     *        in scope, so the Player group would repeat it
+     * @returns {string[]}  keys in draw order; 'numbers' when by_situation exists
+     */
+    function facetPlan(keys, unit, opts) {
+        const o = opts || {};
+        const have = new Set(keys || []);
+        const show = k => {
+            if (k === 'numbers') return have.has('by_situation');
+            if (!have.has(k) || FIND_HIDDEN.indexOf(k) >= 0) return false;
+            if (k === 'by_kind' && SINGLE_KIND.indexOf(unit) >= 0) return false;
+            if (k === 'by_player' && o.pickerCoversAll) return false;
+            return true;
+        };
+        const ordered = FIND_ORDER.filter(show);
+        // Anything new the server starts sending goes last rather than nowhere.
+        (keys || []).forEach(k => {
+            if (FIND_ORDER.indexOf(k) < 0 && FIND_HIDDEN.indexOf(k) < 0 && show(k)) ordered.push(k);
+        });
+        return ordered;
+    }
+
+    // "Numbers" - who had more players alive just before the moment, from the
+    // subject's side. One condition on the signed man_adv field per chip.
+    const NUMBERS = [
+        { id: 'ahead',  label: 'Ahead',  op: 'gt', v: 0, title: 'Their team had more players alive' },
+        { id: 'even',   label: 'Even',   op: 'eq', v: 0, title: 'Same number alive on both sides' },
+        { id: 'behind', label: 'Behind', op: 'lt', v: 0, title: 'Their team had fewer players alive' },
+    ];
+
+    /**
+     * Counts per Numbers chip, summed from the by_situation facet ("3v5" =
+     * own 3, enemy 5). Values that do not parse are skipped.
+     * @param {Array<{value: string, n: number}>} values
+     * @returns {{ahead: number, even: number, behind: number}}
+     */
+    function numbersFacet(values) {
+        const out = { ahead: 0, even: 0, behind: 0 };
+        (values || []).forEach(v => {
+            const m = /^(\d+)v(\d+)$/.exec(String(v && v.value));
+            if (!m) return;
+            const d = Number(m[1]) - Number(m[2]);
+            out[d > 0 ? 'ahead' : d < 0 ? 'behind' : 'even'] += Number(v.n) || 0;
+        });
+        return out;
+    }
+
+    /** Which Numbers chip a man_adv condition is, or null. */
+    function numbersActive(cond) {
+        if (!cond || cond.f !== 'man_adv') return null;
+        const hit = NUMBERS.find(c => c.op === cond.op && Number(cond.v) === c.v);
+        return hit ? hit.id : null;
+    }
+
+    // "Outcome" - how a zone visit ended. Each chip is one or two conditions
+    // on the visit's own fields; picking one replaces the others.
+    const OUTCOMES = [
+        { id: 'kill', label: 'Got a kill', title: 'Killed someone from the zone',
+          conds: [{ f: 'kills_here', op: 'gte', v: 1 }] },
+        { id: 'died', label: 'Died', title: 'Died in the zone',
+          conds: [{ f: 'died_here', op: 'is', v: true }] },
+        { id: 'both', label: 'Both', title: 'Got a kill from the zone and died in it',
+          conds: [{ f: 'kills_here', op: 'gte', v: 1 }, { f: 'died_here', op: 'is', v: true }] },
+        { id: 'neither', label: 'Neither', title: 'No kill and no death - held or left quietly',
+          conds: [{ f: 'kills_here', op: 'eq', v: 0 }, { f: 'died_here', op: 'is', v: false }] },
+    ];
+    const OUTCOME_FIELDS = ['kills_here', 'died_here'];
+
+    /**
+     * Which Outcome chip the query's top-level conditions are, or null.
+     * Exact match on the two outcome fields: a hand-made "kills_here gte 2"
+     * lights nothing rather than pretending to be "Got a kill".
+     * @param {{all?: Array}} where
+     */
+    function outcomeActive(where) {
+        const conds = ((where && where.all) || []).filter(c => c && OUTCOME_FIELDS.indexOf(c.f) >= 0);
+        if (!conds.length) return null;
+        const same = (a, b) => a.f === b.f && a.op === b.op && a.v === b.v;
+        const hit = OUTCOMES.find(o => o.conds.length === conds.length
+            && o.conds.every(c => conds.some(x => same(c, x))));
+        return hit ? hit.id : null;
+    }
+
+    /**
+     * Does "Duels won %" mean anything for this query? Every kill is a won
+     * duel on the killer's row and a lost one on the victim's, so with
+     * nobody singled out - no player, team, side or opponent - it is ~50% by
+     * construction. (A breakdown by player makes each ROW meaningful, but
+     * not the headline over all of them, so group_by does not count.)
+     */
+    function duelRateMeaningful(spec) {
+        const SUBJECT = ['player', 'team', 'side', 'other'];
+        const has = n => !!n && (SUBJECT.indexOf(n.f) >= 0
+            || ['all', 'any'].some(k => Array.isArray(n[k]) && n[k].some(has))
+            || (!!n.not && has(n.not)));
+        return has((spec || {}).where);
+    }
+
+    // Breakdowns offered as one-click chips in the Insight bar, in order. The
+    // pair dimensions stay HERE ("who do I win more with" is insight), while
+    // bomb site and man count are left out for the same reasons as in Find.
+    const INSIGHT_ORDER = ['by_player', 'by_weapon', 'by_weapon_class', 'by_zone', 'by_side',
+                           'by_team', 'by_phase', 'by_buy', 'by_mate', 'by_opp', 'by_match',
+                           'by_map', 'by_kind'];
+    const INSIGHT_LABEL = { by_mate: 'Teammate', by_opp: 'Opponent', by_kind: 'Type' };
+
+    /**
+     * The Insight bar's breakdown chips from the server's breakdown list.
+     * The current group_by always stays offered (an old link may name a
+     * dimension the bar otherwise hides), so it can be switched off again.
+     * @param {Array<{key, label}>} dims
+     * @param {string} [current]
+     * @returns {Array<{key, label}>}
+     */
+    function insightDims(dims, current) {
+        const by = new Map((dims || []).map(d => [d.key, d]));
+        const out = INSIGHT_ORDER.filter(k => by.has(k))
+            .map(k => ({ key: k, label: INSIGHT_LABEL[k] || by.get(k).label }));
+        if (current && by.has(current) && !out.some(d => d.key === current)) {
+            out.push({ key: current, label: by.get(current).label });
+        }
+        return out;
+    }
+
     return { roundCount, steps, emptyCard, splitPresets, timelineMarks, kindToken,
              flagsFor, momentPlayers, momentNames, nameWindow, namedAt,
-             histSpan, histBinSelected, sameSpan, feedFocus, FEATURED_PRESETS };
+             histSpan, histBinSelected, sameSpan, feedFocus, FEATURED_PRESETS,
+             UNIT_GROUPS, unitGroups, unitGroupOf, FIND_HIDDEN, facetPlan,
+             NUMBERS, numbersFacet, numbersActive, insightDims,
+             OUTCOMES, outcomeActive, duelRateMeaningful };
 }));

@@ -1,5 +1,0 @@
-{
-  "test": "TestLoadsNonFiniteLiteralsAgainstCPython",
-  "request": "\nimport json, math, sys\nout = []\nfor doc in json.loads(sys.stdin.buffer.read().decode(\"utf-8\")):\n    try:\n        out.append(['ok', repr(json.loads(doc))])\n    except ValueError:\n        out.append(['error', None])\nprint(json.dumps(out))\n\u0000[\"{\\\"tick\\\": Infinity}\",\"{\\\"a\\\": -Infinity, \\\"b\\\": [NaN, 1]}\",\"{\\\"s\\\": \\\"NaN Infinity -Infinity\\\"}\",\"{\\\"s\\\": \\\"a\\\\\\\"NaN\\\"}\",\"{\\\"s\\\": \\\"\\\\\\\\\\\", \\\"t\\\": NaN}\",\"[Infinityx]\",\"{\\\"x\\\": nan}\",\"{\\\"x\\\": +Infinity}\",\"NaN\",\"{\\\"k\\\": 0e+7777777772}\"]",
-  "output": "[[\"ok\", \"{'tick': inf}\"], [\"ok\", \"{'a': -inf, 'b': [nan, 1]}\"], [\"ok\", \"{'s': 'NaN Infinity -Infinity'}\"], [\"ok\", \"{'s': 'a\\\"NaN'}\"], [\"ok\", \"{'s': '\\\\\\\\', 't': nan}\"], [\"error\", null], [\"error\", null], [\"error\", null], [\"ok\", \"nan\"], [\"ok\", \"{'k': 0.0}\"]]\r\n"
-}

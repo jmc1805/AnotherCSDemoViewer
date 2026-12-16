@@ -1,5 +1,4 @@
-// Package utilityrating is the Go destination for analysis/utility_rating.py,
-// per GO_MIGRATION.md's Phase 2: a Quantity/Quality/Combined utility score
+// Package utilityrating computes a Quantity/Quality/Combined utility score
 // per player per match, sourced entirely from the already-parsed match JSON
 // (processed_matches/<match>.json) - no 2nd-pass extractor, no re-parse.
 //
@@ -10,8 +9,7 @@
 // effectiveness), not something Utility Rating needs to keep independent
 // from.
 //
-// v1 simplifications, documented rather than silently baked in (see
-// GO_MIGRATION.md §4's Phase 2 entry):
+// Deliberate simplifications:
 //   - No sqrt(matchesCount) inflation - a single-match snapshot, not a
 //     longitudinal rolling average (stage-4 territory).
 //   - Equal weighting across the 6 Quality sub-stats. The published
@@ -34,14 +32,12 @@ import (
 )
 
 // QualityFeature is one (feature key, "high"|"low" = good direction) entry.
-// Matches analysis/utility_rating.py's QUALITY_FEATURES.
 type QualityFeature struct {
 	Key       string
 	Direction string
 }
 
-// QualityFeatures matches analysis/utility_rating.py's QUALITY_FEATURES
-// verbatim, same order.
+// QualityFeatures are the six Quality inputs, in display order.
 var QualityFeatures = []QualityFeature{
 	{"flash_assist_pct", "high"},
 	{"enemies_flashed_per_flash", "high"},
@@ -55,11 +51,9 @@ var QualityFeatures = []QualityFeature{
 const Tickrate = 64
 
 // ── Match data shapes (the subset of match JSON this package reads) ──────
-// A fresh, self-contained decode type rather than reusing
-// internal/matchsummary's MatchData - analysis/utility_rating.py itself
-// imports nothing from match_summary.py, and this package needs a
-// different slice of the document (he/flashes/smokes/infernos/blind/ranks)
-// that MatchData doesn't carry.
+// A self-contained decode type rather than reusing internal/matchsummary's
+// MatchData: this package needs a different slice of the document
+// (he/flashes/smokes/infernos/blind/ranks) that MatchData doesn't carry.
 
 type Round struct {
 	RoundNum *int     `json:"round_num,omitempty"`
@@ -85,6 +79,7 @@ type KillEvent struct {
 	Tick         *float64 `json:"tick,omitempty"`
 	VictimName   string   `json:"victim_name,omitempty"`
 	AttackerName string   `json:"attacker_name,omitempty"`
+	AttackerSide string   `json:"attacker_side,omitempty"`
 }
 
 type DamageEvent struct {
@@ -104,7 +99,7 @@ type RankRow struct {
 }
 
 // MatchData is the subset of processed_matches/<match>.json this package
-// reads. Matches analysis/utility_rating.py's `data` dict.
+// reads.
 type MatchData struct {
 	Rounds   []Round       `json:"rounds,omitempty"`
 	He       []NadeEvent   `json:"he,omitempty"`
@@ -149,6 +144,31 @@ func isEnemy(aSide, vSide string) bool {
 	return (a == "ct" && (v == "t" || v == "terrorist")) || ((a == "t" || a == "terrorist") && v == "ct")
 }
 
+func sameSide(a, b string) bool {
+	a, b = strings.ToLower(a), strings.ToLower(b)
+	if a == "terrorist" {
+		a = "t"
+	}
+	if b == "terrorist" {
+		b = "t"
+	}
+	return (a == "ct" || a == "t") && a == b
+}
+
+// sameFlashTicks: one flash's blind[] rows land within a few frames of each
+// other (moments' flashJoinTicks), and one player cannot throw two flashes
+// that close together.
+const sameFlashTicks = 16
+
+func creditedFlash(ticks []float64, t float64) bool {
+	for _, c := range ticks {
+		if math.Abs(c-t) <= sameFlashTicks {
+			return true
+		}
+	}
+	return false
+}
+
 func isTeammate(aName, vName, aSide, vSide string) bool {
 	if aName == vName {
 		return false
@@ -157,8 +177,8 @@ func isTeammate(aName, vName, aSide, vSide string) bool {
 	return (a == "ct" && v == "ct") || ((a == "t" || a == "terrorist") && (v == "t" || v == "terrorist"))
 }
 
-// ComputeQuantity matches analysis/utility_rating.py's compute_quantity() -
-// {name: quantity_rating (0-100)}, fully spec'd, no baseline needed.
+// ComputeQuantity returns {name: quantity_rating (0-100)}: how much utility
+// each player used, needing no baseline.
 func ComputeQuantity(data *MatchData) map[string]float64 {
 	numRounds := len(data.Rounds)
 	counts := map[string]int{}
@@ -186,8 +206,7 @@ func ComputeQuantity(data *MatchData) map[string]float64 {
 	return out
 }
 
-// ComputeQualityInputs matches analysis/utility_rating.py's
-// compute_quality_inputs() - {name: {feature_key: value}}, one player-row
+// ComputeQualityInputs returns {name: {feature_key: value}}, one player-row
 // per thrower/flasher seen this match. Missing/zero-denominator features
 // are simply absent from a player's map (never coerced to 0).
 func ComputeQualityInputs(data *MatchData) map[string]map[string]float64 {
@@ -208,6 +227,10 @@ func ComputeQualityInputs(data *MatchData) map[string]map[string]float64 {
 	enemiesFlashed := map[string]int{}
 	friendsFlashed := map[string]int{}
 	enemyBlindTime := map[string]float64{}
+	// assisted: blind ticks already credited as an assist, per flasher, so
+	// one flash that sets up two kills counts once and flash_assist_pct
+	// stays a share of flashes thrown (it could pass 100 before).
+	assisted := map[string][]float64{}
 
 	for _, b := range data.Blind {
 		if b.AttackerName == "" {
@@ -225,9 +248,12 @@ func ComputeQualityInputs(data *MatchData) map[string]map[string]float64 {
 		}
 
 		// Flash-assist: same window/logic as match.html's flashAssists pass -
-		// a kill on the blinded victim, by someone other than the flasher,
-		// within a duration-scaled tick window.
-		if dur >= 0.5 {
+		// an ENEMY blinded, then killed by one of the flasher's teammates
+		// (not the flasher) within a duration-scaled tick window, after the
+		// blind. Without the enemy, side and after-the-blind checks, a
+		// teammate you flashed and an enemy then killed would score as your
+		// assist, as would a kill up to 0.5 s before the flash.
+		if dur >= 0.5 && isEnemy(aSide, vSide) {
 			window := stats.RoundHalfEven(dur*Tickrate) + 32
 			bTick := 0.0
 			if b.Tick != nil {
@@ -241,12 +267,14 @@ func ComputeQualityInputs(data *MatchData) map[string]map[string]float64 {
 				if k.Tick != nil {
 					kTick = *k.Tick
 				}
-				if math.Abs(kTick-bTick) <= window {
-					if k.AttackerName != aName {
-						flashAssists[aName]++
-					}
-					break
+				if kTick < bTick || kTick-bTick > window {
+					continue
 				}
+				if k.AttackerName != aName && sameSide(k.AttackerSide, aSide) && !creditedFlash(assisted[aName], bTick) {
+					flashAssists[aName]++
+					assisted[aName] = append(assisted[aName], bTick)
+				}
+				break
 			}
 		}
 	}
@@ -319,8 +347,7 @@ func labelSets(labels map[string]LabelInfo) (cheaters, pros, suspicious map[stri
 	return
 }
 
-// PlayerResult is one row of the analyze() result. Matches
-// analysis/utility_rating.py's players_out entries.
+// PlayerResult is one player's row of the Analyze result.
 type PlayerResult struct {
 	Name     string   `json:"name"`
 	SteamID  string   `json:"steam_id"`
@@ -335,10 +362,11 @@ type PlayerResult struct {
 // mtime alone, so a change to how a rating is computed never reached a match
 // that had already been rated.
 // 1: flashes are counted once (dedupeFlashes), not twice.
-const Schema = 1
+// 2: a flash assist needs an enemy victim, a kill after the blind by the
+// flasher's teammate, and counts once per flash.
+const Schema = 3 // 3: the scored match and labelled players are left out of the pool
 
-// Result matches analysis/utility_rating.py's analyze() return shape, plus
-// Schema.
+// Result is Analyze's output, cached per match as <match>.utility.json.
 type Result struct {
 	Schema  int            `json:"schema"`
 	OK      bool           `json:"ok"`
@@ -346,9 +374,9 @@ type Result struct {
 	Players []PlayerResult `json:"players"`
 }
 
-// Analyze matches analysis/utility_rating.py's analyze(). matchID is
-// without the .json suffix. Returns an error wrapping os.ErrNotExist when
-// the processed match JSON is missing (mirrors internal/analysis/
+// Analyze builds (or loads from cache) one match's utility rating. matchID
+// is without the .json suffix. Returns an error wrapping os.ErrNotExist
+// when the processed match JSON is missing (like internal/analysis/
 // overwatch's Analyze).
 func Analyze(matchID, processedDir, dataDir string, force bool, labels map[string]LabelInfo, isProMatch bool) (*Result, error) {
 	procPath := filepath.Join(processedDir, matchID+".json")
@@ -440,6 +468,20 @@ func Analyze(matchID, processedDir, dataDir string, force bool, labels map[strin
 	}
 	sortStrings(sortedNames)
 
+	// Scored against everyone else: this match's own samples (just written
+	// above) and every labelled player are left out of the pool, as
+	// Overwatch does (see baselines.Query) - otherwise each player is
+	// partly compared with themselves and their own lobby.
+	excluded := map[string]bool{}
+	for _, set := range []map[string]bool{cheaterIDs, proIDs, suspiciousIDs} {
+		for id, on := range set {
+			if on {
+				excluded[id] = true
+			}
+		}
+	}
+	poolQuery := baselines.Query{ExcludeIDs: excluded, ExcludeMatches: map[string]bool{matchID: true}}
+
 	playersOut := make([]PlayerResult, 0, len(sortedNames))
 	for _, name := range sortedNames {
 		band := bands[name]
@@ -451,7 +493,7 @@ func Analyze(matchID, processedDir, dataDir string, force bool, labels map[strin
 			if !ok {
 				continue
 			}
-			mean, std, _ := store.FeatureStats(qf.Key, band, nil)
+			mean, std, _ := store.FeatureStatsFor(qf.Key, band, poolQuery)
 			if mean == nil || std == nil || *std == 0 {
 				continue
 			}
@@ -471,7 +513,7 @@ func Analyze(matchID, processedDir, dataDir string, force bool, labels map[strin
 			quality = &q
 		}
 
-		q := quantity[name] // zero-value 0.0 matches Python's quantity.get(name, 0.0)
+		q := quantity[name] // 0.0 for a player with no Quantity row
 		var combined *float64
 		if quality != nil {
 			c := stats.RoundTo(math.Sqrt(q*(*quality)), 1)
@@ -492,7 +534,8 @@ func Analyze(matchID, processedDir, dataDir string, force bool, labels map[strin
 	if err := os.MkdirAll(processedDir, 0o755); err != nil {
 		return nil, err
 	}
-	// Python-style floats, so a cache Python reads keeps 0.0 a float.
+	// pyval.Marshal keeps integral floats as "0.0", so they read back as
+	// floats.
 	encoded, err := pyval.Marshal(result)
 	if err != nil {
 		return nil, err

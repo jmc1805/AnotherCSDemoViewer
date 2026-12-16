@@ -1,12 +1,11 @@
-// Package webserver is the Go destination for app.py, per GO_MIGRATION.md's
-// Phase 4: every HTTP route, the job registries behind the long-running
-// ones, and the caches that sit beside each match file. It is a
-// behaviour-for-behaviour port - the frontend (templates/, static/) is a
-// fixed contract this package satisfies, not something it changes - so the
-// comments here mostly say where a Go default would have diverged from what
-// Flask/Werkzeug does and which choice was made.
+// Package webserver is the app's HTTP server: every route, the job
+// registries behind the long-running ones, and the caches that sit beside
+// each match file. The frontend (templates/, static/) is a fixed contract
+// this package satisfies, so many comments here say where a Go default
+// would have answered differently from what the pages expect, and which
+// choice was made.
 //
-// Delegation is the same as app.py's:
+// Delegation:
 //
 //	parsing        cmd/parser (subprocess)           demo -> match JSON + tick chunks
 //	analytics      internal/analysis/*               moments, query, highlights,
@@ -17,20 +16,19 @@
 //	JSON I/O       internal/jsonio                   brotli-at-rest, .br-transparent
 //	templates      internal/jinja                    the unmodified Jinja templates
 //
-// The four conventions app.py's header states hold here too, with one
-// upgrade: the cache-suffix list is the registry in cachekind.go, checked
-// against the disk at startup (GO_MIGRATION.md §3.5), instead of a tuple
-// guarded by a comment.
+// Every derived per-match cache is registered in cachekind.go, checked
+// against the disk at startup.
 //
 // ROUTING. A small router of its own rather than http.ServeMux, for three
-// Werkzeug behaviours the mux does differently: the mux 301-redirects any
-// path containing "." / ".." segments or "//" (Werkzeug matches the literal
-// path, so /assets/../x is a 404 from safe_join, not a redirect); a method
-// mismatch must answer Werkzeug's HTML 405 with an Allow header; and every
-// unmatched URL must get Werkzeug's HTML 404 page byte-for-byte.
+// things the mux does differently: the mux 301-redirects any path containing
+// "." / ".." segments or "//" (here the literal path is matched, so
+// /assets/../x is a 404 from safeJoin, not a redirect); a method mismatch
+// must answer the HTML 405 page with an Allow header; and every unmatched
+// URL must get the same HTML 404 page.
 package webserver
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -47,8 +45,8 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/pyval"
 )
 
-// Version matches app.py's __version__ (shown on Settings).
-const Version = "1.0.1"
+// Version is the app version shown on Settings.
+const Version = "1.1.0"
 
 // Server is the whole web layer: configuration, templates, job registries
 // and in-memory caches. One per process.
@@ -59,12 +57,14 @@ type Server struct {
 	logger *log.Logger
 	routes []route
 
-	// Locks mirror app.py's, one per mutable file or registry.
+	// One lock per mutable file or registry.
 	demoMapLock    sync.Mutex
 	labelsLock     sync.Mutex
 	proMatchesLock sync.Mutex
 	matchIndexLock sync.Mutex
 	matchMetaLock  sync.Mutex
+	// momentVerdictsLock guards analysis_data/moment_verdicts.json.
+	momentVerdictsLock sync.Mutex
 
 	// parseSem bounds concurrent demo parses and bgSem the post-parse
 	// background passes. See parseWorker for why these exist.
@@ -77,6 +77,11 @@ type Server struct {
 	// baselineJobs runs the clear/rebuild of the population pools.
 	baselineJobs *logJobRegistry
 	clipJobs     *clipJobRegistry
+	// demoComp compresses stored demos in the background (demostore.go).
+	demoComp *demoCompressor
+	// keepPlainMu guards analysis_data/demo_keep_plain.json - the demos the
+	// user chose to keep uncompressed (Media page).
+	keepPlainMu sync.Mutex
 
 	// allowedHosts / trustAnyHost: the Host check in guard.go. trustAnyHost
 	// is for tests, whose requests carry httptest's "example.com".
@@ -84,6 +89,17 @@ type Server struct {
 	trustAnyHost bool
 	// customClipsMu serialises read-modify-write of clips/<match>/custom.json.
 	customClipsMu sync.Mutex
+
+	// owRuns is the Overwatch extraction in flight per match id (owRunsMu):
+	// a second caller - the tab opened while the post-upload pass still runs
+	// - waits for it instead of starting another multi-GB extractor.
+	owRunsMu sync.Mutex
+	owRuns   map[string]*owRun
+
+	// baseCtx parents every subprocess (parser, extractor, asset script);
+	// Close cancels it so none outlives the app.
+	baseCtx context.Context
+	stop    context.CancelFunc
 
 	playersAggMu sync.Mutex
 	playersAgg   playersAggCache
@@ -111,6 +127,9 @@ type Server struct {
 	// that wants to exercise the surrounding worker - the concurrency bound,
 	// the job state machine - substitutes it instead of needing a real demo.
 	parseAndStoreFn func(jobID, demoPath, demoFilename string) (string, error)
+
+	// quit is Options.Quit: nil unless the desktop shell serves in a browser.
+	quit func()
 }
 
 // Options configure New.
@@ -119,13 +138,17 @@ type Options struct {
 	// AllowedHosts are extra Host names the server answers to, beyond
 	// localhost, IP addresses and this machine's name (see guard.go).
 	AllowedHosts []string
+	// Quit, when set, adds POST /app/quit and a "Stop the app" button in
+	// Settings. The desktop shell sets it only on its browser fallback, where
+	// no window or message box exists to close (an AppImage started from a
+	// file manager has no terminal either).
+	Quit func()
 }
 
-// New builds the server. It creates the data directories (paths.EnsureDirs,
-// as app.py does at import), parses every template once so one outside
-// the supported Jinja subset fails here rather than on its first request,
-// and warns about radar images and unregistered cache kinds the way app.py
-// warns about radars.
+// New builds the server. It creates the data directories
+// (paths.EnsureDirs), parses every template once so one outside the
+// supported Jinja subset fails here rather than on its first request, and
+// warns about missing radar images and unregistered cache kinds.
 func New(cfg *paths.Config, opts Options) (*Server, error) {
 	logger := opts.Logger
 	if logger == nil {
@@ -145,16 +168,20 @@ func New(cfg *paths.Config, opts Options) (*Server, error) {
 		zoneJobs:             newLogJobRegistry(),
 		baselineJobs:         newLogJobRegistry(),
 		clipJobs:             newClipJobRegistry(),
+		demoComp:             newDemoCompressor(),
 		playerHighlights:     map[string]playerHighlightsEntry{},
 		matchHighlightsCache: map[string]matchHighlightsEntry{},
 		runBackground:        func(f func()) { go f() },
 		allowedHosts:         allowedHostSet(opts.AllowedHosts),
+		quit:                 opts.Quit,
 	}
+	s.baseCtx, s.stop = context.WithCancel(context.Background())
 	s.parseAndStoreFn = s.parseAndStore
 	if n, freed := s.sweepStaleUploads(); n > 0 {
 		logger.Printf("removed %d abandoned upload part-file(s), %.1f MB reclaimed",
 			n, float64(freed)/(1<<20))
 	}
+	s.sweepStaleTemps()
 	s.tmpl = jinja.New(cfg.TemplateDir)
 	s.tmpl.Filters["map_label"] = func(v any, _ []any, _ *pyval.Dict) (any, error) {
 		return maps.Label(pyval.Str(v)), nil
@@ -175,7 +202,8 @@ func New(cfg *paths.Config, opts Options) (*Server, error) {
 		"get_match_json": {Rule: "/data/<filename>"},
 	})
 	if err := s.tmpl.Check("_shell.html", "index.html", "match.html", "multi.html",
-		"overwatch.html", "player.html", "players.html", "preprocessor.html", "settings.html"); err != nil {
+		"overwatch.html", "player.html", "players.html", "preprocessor.html", "settings.html",
+		"media.html"); err != nil {
 		return nil, fmt.Errorf("templates: %w", err)
 	}
 	if entries, err := readDirNames(cfg.MapImgDir); err != nil || len(entries) == 0 {
@@ -260,8 +288,7 @@ func (rt *route) match(path string) (map[string]string, bool) {
 }
 
 // ServeHTTP dispatches in registration order (most specific routes are
-// registered first, which is Werkzeug's static-beats-variable ordering for
-// the rules this app has).
+// registered first, so a static segment beats a variable).
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -320,7 +347,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // ── Responses ────────────────────────────────────────────────────────────
 
-// Werkzeug's default error bodies, byte-for-byte.
+// The HTML error pages.
 const (
 	notFoundBody = "<!doctype html>\n<html lang=en>\n<title>404 Not Found</title>\n<h1>Not Found</h1>\n" +
 		"<p>The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.</p>\n"
@@ -341,16 +368,15 @@ func writeInternalError(w http.ResponseWriter) {
 	writeHTMLError(w, http.StatusInternalServerError, internalErrorBody)
 }
 
-// fail logs an unexpected error and answers Flask's 500 page - what an
-// uncaught exception in a Flask view does.
+// fail logs an unexpected error and answers the HTML 500 page.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	s.logger.Printf("Exception on %s [%s]: %v", r.URL.Path, r.Method, err)
 	writeInternalError(w)
 }
 
-// writeJSON answers what returning a dict from a Flask view answers:
-// application/json, sorted keys, ensure_ascii, compact separators and a
-// trailing newline. v is a value-model tree or any Go value (converted
+// writeJSON answers application/json: sorted keys, ASCII-only (non-ASCII
+// \u-escaped), compact separators and a trailing newline. v is a
+// value-model tree or any Go value (converted
 // through encoding/json).
 func (s *Server) writeJSON(w http.ResponseWriter, status int, v any) {
 	body, err := pyval.Dumps(v, pyval.FlaskCompact)
@@ -380,7 +406,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, ctx
 	_, _ = io.WriteString(w, html)
 }
 
-// redirect is werkzeug.utils.redirect (302 with its small HTML body).
+// redirect answers 302 with a small HTML body linking to location.
 func redirect(w http.ResponseWriter, location string) {
 	esc := jinja.Escape(location)
 	body := "<!doctype html>\n<html lang=en>\n<title>Redirecting...</title>\n<h1>Redirecting...</h1>\n" +
@@ -394,7 +420,7 @@ func redirect(w http.ResponseWriter, location string) {
 
 // ── Requests ─────────────────────────────────────────────────────────────
 
-// arg is request.args.get(name): the first value, and whether it was given.
+// arg is the query parameter's first value, and whether it was given.
 func arg(r *http.Request, name string) (string, bool) {
 	vals, ok := r.URL.Query()[name]
 	if !ok || len(vals) == 0 {
@@ -403,17 +429,21 @@ func arg(r *http.Request, name string) (string, bool) {
 	return vals[0], true
 }
 
-// jsonBody is `request.get_json(silent=True) or {}`: nil when the request
-// is not JSON or does not parse. ok is false only where Python would go on
-// to raise - a truthy non-object body, whose `.get` is an AttributeError.
+// maxJSONBody caps a JSON request body. The largest the app's own pages send
+// (an analyser query, a clip list) is a few KB.
+const maxJSONBody = 4 << 20
+
+// jsonBody is the request's JSON object: an empty dict when the request is
+// not JSON, does not parse, or is falsy. ok is false for a truthy
+// non-object body, which no handler can read fields from.
 func jsonBody(r *http.Request) (*pyval.Dict, bool) {
 	ct := r.Header.Get("Content-Type")
 	mt := strings.ToLower(strings.TrimSpace(strings.SplitN(ct, ";", 2)[0]))
 	if mt != "application/json" && !(strings.HasPrefix(mt, "application/") && strings.HasSuffix(mt, "+json")) {
 		return pyval.NewDict(), true
 	}
-	raw, err := io.ReadAll(r.Body)
-	if err != nil {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBody+1))
+	if err != nil || len(raw) > maxJSONBody {
 		return pyval.NewDict(), true
 	}
 	v, err := pyval.Loads(raw)

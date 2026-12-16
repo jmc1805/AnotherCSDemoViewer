@@ -18,8 +18,8 @@ package main
 //   per-field SoA streams, snapshot-major, present players only, each value
 //   delta-encoded (mod field width) against that player's previous present
 //   value - first appearance is absolute. Compression comes from brotli over
-//   the near-zero deltas, not from variable-width records (deviation from the
-//   original i8-escape design: same ratio, far simpler decoder).
+//   the near-zero deltas, not from variable-width records (an i8-escape
+//   encoding gives the same ratio with a far more complex decoder).
 //     posX posY posZ eyeZ  u16 (quantized to chunk AABB)
 //     yaw                  u16 (65536ths of 360°)
 //     pitch                u16 ((pitch+90)/180, Source pitch positive = down)

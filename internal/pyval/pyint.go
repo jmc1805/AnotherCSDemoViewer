@@ -7,10 +7,9 @@ import (
 	"unicode"
 )
 
-// Python's int(x), for a value that came out of a JSON body. The three
-// errors are the exception classes a caller has to tell apart: app.py's
-// routes catch (TypeError, ValueError) as a 400, while OverflowError
-// (int(float('inf'))) escapes as a 500.
+// Errors of Int, named after Python's exception classes for int(x). Callers
+// tell them apart: the routes answer ErrIntType and ErrIntValue with a 400,
+// while ErrIntOverflow (an infinite float) is a 500.
 var (
 	ErrIntType     = errors.New("TypeError")
 	ErrIntValue    = errors.New("ValueError")

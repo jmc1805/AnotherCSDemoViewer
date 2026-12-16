@@ -1,13 +1,11 @@
-// Package cliprecord is the Go destination for clip_record.py, per
-// GO_MIGRATION.md's Phase 6. This file is Phase 0's Spike B: the netcon TCP
-// console client, ported and tested in isolation before the rest of
-// clip_record.py exists, because it is the single highest-novelty, most
-// safety-adjacent piece of the whole migration (see GO_MIGRATION.md's risk
-// register, #2).
+// Package cliprecord drives CS2 from the app: clip recording (CS2 launched
+// through HLAE, frames captured and encoded with ffmpeg), watch mode (plain
+// CS2 steered to a moment over its TCP console), the cfgs both use, and the
+// clip settings and recorded-clip lookup the pages need.
 //
-// CS2 still supports Source's TCP console (-netconport <port>) - verified
-// empirically on a real install (2026-08-18, see clip_record.py's module
-// docstring): the socket accepts a connection ~1s after launch,
+// This file is the netcon TCP console client. CS2 still supports Source's
+// TCP console (-netconport <port>) - verified on a real install: the socket
+// accepts a connection ~1s after launch,
 // "spec_player X; demo_gototick N; demo_pause" executes, and the game's own
 // console stream answers with lines like:
 //
@@ -15,13 +13,13 @@
 //	Demo Skipping finished at tick 19680
 //	CGameRules - paused on tick 22243
 //
-// Two things learned in that same session, both designed around below:
+// Two things learned there, both designed around below:
 //   - An unknown or ignored command produces NO output on the netcon stream,
 //     so silence never proves success - the jump is retried until the game
 //     prints its own "Demo Skipping finished" line.
 //   - The listener binds 0.0.0.0, not loopback, and CS2 offers no way to
 //     restrict it, so a fresh ephemeral port is used per launch and the F8
-//     bind (clip_record.py's build_watch_cfg_lines) stays in the cfg as a
+//     bind (BuildWatchCfgLines) stays in the cfg as a
 //     fallback for when netcon can't be reached at all.
 package cliprecord
 
@@ -33,30 +31,25 @@ import (
 )
 
 const (
-	// TickRate matches clip_record.py's TICKRATE.
+	// TickRate is CS2's demo tick rate.
 	TickRate = 64
 
-	// WatchJumpKey matches clip_record.py's WATCH_JUMP_KEY - the F8 bind
+	// WatchJumpKey is the F8 bind
 	// that is always armed as a fallback for when netcon can't be reached.
 	WatchJumpKey = "F8"
 
 	// WatchPrerollTicks: how far before the moment to land, so it has some
-	// run-up instead of starting on the kill itself. Matches
-	// clip_record.py's WATCH_PREROLL_TICKS = TICKRATE * 5.
+	// run-up instead of starting on the kill itself.
 	WatchPrerollTicks = TickRate * 5
 
 	// netconSeekDone is the substring of CS2's own console output that
-	// confirms a seek actually landed - matches clip_record.py's
-	// _NETCON_SEEK_DONE. Confirmation is the game's own line, never
+	// confirms a seek actually landed. Confirmation is the game's own line, never
 	// silence: an ignored or too-early command prints nothing on this
 	// channel at all.
 	netconSeekDone = "demo skipping finished"
 )
 
-// These four are vars, not consts, because the Python originals
-// (NETCON_CONNECT_TIMEOUT, NETCON_READY_TIMEOUT, NETCON_RETRY_SECONDS,
-// NETCON_CLOSE_DRAIN) are deliberately overridden by tests to keep them
-// fast - see netcon_test.go.
+// These four are vars, not consts, so tests can shorten them.
 var (
 	// NetconConnectTimeout: how long to wait for CS2 to open the port at
 	// all.
@@ -70,11 +63,11 @@ var (
 	// it - see netconClose.
 	NetconCloseDrain = 2 * time.Second
 	// netconSeekDrain: how long one seek attempt listens for the game's
-	// confirmation (clip_record.py's 5 s). A var only so tests can shorten it.
+	// confirmation. A var only so tests can shorten it.
 	netconSeekDrain = 5 * time.Second
 )
 
-// unbindableNameChars mirrors clip_record.py's _UNBINDABLE_NAME_CHARS: a
+// unbindableNameChars are the characters a bound name cannot hold: a
 // name is embedded unquoted inside a bind's own quoted string (a Source
 // config has no escape for a nested quote), so a name containing either of
 // these would break the bind or inject a second command into it. Such a
@@ -100,8 +93,7 @@ func containsAny(s string, substrings []string) bool {
 // PickFreePort returns an ephemeral port the OS says is free right now.
 // CS2's console listener binds 0.0.0.0, so a fixed well-known port would be
 // both guessable and prone to colliding with whatever else is running - this
-// is asked for fresh per launch and handed straight to CS2. Matches
-// clip_record.py's pick_free_port().
+// is asked for fresh per launch and handed straight to CS2.
 func PickFreePort() (int, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -112,7 +104,7 @@ func PickFreePort() (int, error) {
 }
 
 // CS2WatchLaunchArgs is argv for launching CS2 directly - no HLAE, no hook
-// DLL, no injection. Matches clip_record.py's cs2_watch_launch_args().
+// DLL, no injection.
 // -netconport opens the TCP console NetconJump drives to perform the jump
 // itself; omit it (netconPort == 0) and the cfg's F8 bind is the only way to
 // reach the moment.
@@ -127,7 +119,7 @@ func CS2WatchLaunchArgs(cs2Exe, cfgName string, netconPort int, insecure bool) [
 	return append(args, "+exec", cfgName)
 }
 
-// watchLandingTick matches clip_record.py's watch_landing_tick(): where a
+// watchLandingTick is where a
 // jump actually lands, WatchPrerollTicks before the moment.
 func watchLandingTick(tick int) int {
 	landing := tick - WatchPrerollTicks
@@ -137,14 +129,13 @@ func watchLandingTick(tick int) int {
 	return landing
 }
 
-// watchJumpCommand matches clip_record.py's watch_jump_command(): the one
+// watchJumpCommand is the one
 // console command line that jumps to the moment - spectate the player,
 // seek, pause.
 //
 // offset nudges the seek target by a tick and exists only for
-// netconTryJump - see its comment for why. The key-bind path (not ported
-// here; that's clip_record.py's build_watch_cfg_lines, unrelated to netcon)
-// always uses offset 0.
+// netconTryJump - see its comment for why. The key-bind path
+// (BuildWatchCfgLines) always uses offset 0.
 func watchJumpCommand(tick int, focusPlayer string, offset int) string {
 	landing := watchLandingTick(tick) + offset
 	var parts []string
@@ -152,7 +143,7 @@ func watchJumpCommand(tick int, focusPlayer string, offset int) string {
 		// Unquoted, and that is a REAL limitation of the bind, not a
 		// preference: a Source cfg has no escape for a quote nested
 		// inside the bind's own quoted string. CS2's spec_player reads
-		// Arg(1), so a name with a space ("depre??ed melkiy") ends at
+		// Arg(1), so a name with a space ("sle??y walrus") ends at
 		// the space and the bind silently spectates nobody - see
 		// BuildSpecCfgLines for how that was measured, and note the
 		// bind is only the fallback for when netcon cannot be reached.
@@ -166,8 +157,7 @@ func watchJumpCommand(tick int, focusPlayer string, offset int) string {
 
 // netconConnect connects to CS2's console, retrying until it exists.
 // Returns nil if CS2 never opened it (wrong build, blocked port, launch
-// failed) - in which case the caller falls back to the F8 bind. Matches
-// clip_record.py's _netcon_connect().
+// failed) - in which case the caller falls back to the F8 bind.
 func netconConnect(port int, timeout time.Duration) net.Conn {
 	deadline := time.Now().Add(timeout)
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
@@ -184,10 +174,9 @@ func netconConnect(port int, timeout time.Duration) net.Conn {
 // netconDrain reads whatever the game has printed for up to `seconds`,
 // lowercased. The console stream is chatty and asynchronous, so callers
 // match on substrings rather than expecting a reply to line up with a
-// request. Matches clip_record.py's _netcon_drain(): a per-read timeout is
-// tolerated and simply causes another attempt (mirroring Python's
-// `except socket.timeout: pass` inside the loop), while any other read
-// error, or the peer closing, ends the drain early.
+// request. A per-read timeout is tolerated and simply causes another
+// attempt, while any other read error, or the peer closing, ends the drain
+// early.
 func netconDrain(conn net.Conn, seconds time.Duration) string {
 	deadline := time.Now().Add(seconds)
 	var out []byte
@@ -234,12 +223,12 @@ func netconJumpLines(tick int, focusPlayer string, offset int) []string {
 }
 
 // netconTryJump sends the jump once and reports whether the game confirmed
-// the seek. Matches clip_record.py's _netcon_try_jump().
+// the seek.
 //
 // offset alternates the target between the landing tick and one tick past
 // it, because CS2 prints NOTHING for a seek to the tick it is already
 // sitting on - indistinguishable from a seek ignored because the demo
-// hadn't loaded yet. Observed on a real run (2026-08-18): once an earlier
+// hadn't loaded yet. Observed on a real run: once an earlier
 // attempt had parked the demo on the target, every later attempt looked
 // like a failure and the loop spun until it timed out. Alternating
 // guarantees at least one of any two consecutive attempts is a real move.
@@ -258,9 +247,7 @@ func writeLine(conn net.Conn, line string) error {
 }
 
 // netconClose closes a console connection without throwing away what was
-// just written. Matches clip_record.py's _netcon_close() - see that
-// function's docstring and this package's doc comment for the full
-// rationale. This is NOT tidiness: it is the difference between the last
+// just written. This is NOT tidiness: it is the difference between the last
 // command arriving and being discarded.
 //
 // CS2 streams console output continuously and this client reads only the
@@ -269,7 +256,7 @@ func writeLine(conn net.Conn, line string) error {
 // with an RST instead of a graceful FIN, and an RST discards data still in
 // flight - so the final spec_player, written a microsecond before the
 // close, never reaches the game. Measured on loopback against a stand-in
-// console (in the original Python), that lost the POV re-assert in roughly
+// console, that lost the POV re-assert in roughly
 // one run in five.
 //
 // The graceful sequence is half-close (flush our side, send EOF), then read
@@ -286,9 +273,8 @@ func netconClose(conn net.Conn, drain time.Duration) {
 		if err != nil {
 			// A read timeout (no data within 200ms - we've caught up
 			// with the stream) or any other error (peer already gone)
-			// both end the drain the same way the Python client's
-			// single try/except OSError around its whole drain loop
-			// does: stop draining, then close.
+			// both end the drain the same way: stop draining, then
+			// close.
 			break
 		}
 		if n == 0 {
@@ -300,8 +286,7 @@ func netconClose(conn net.Conn, drain time.Duration) {
 
 // netconDriveSeek runs the retry loop and the two post-seek re-asserts
 // (the landing-tick correction when an odd attempt lands one tick past the
-// mark, and the POV re-assert), mirroring netcon_jump()'s single
-// try/except OSError block in Python: any write/read failure anywhere in
+// mark, and the POV re-assert). Any write/read failure anywhere in
 // here is reported the same way, rather than the retry loop and the
 // re-asserts having separate error handling.
 func netconDriveSeek(conn net.Conn, tick int, focusPlayer string) (seeked bool, attempts int, err error) {
@@ -373,10 +358,9 @@ func netconSeekLoop(conn net.Conn, tick int, focusPlayer string, lim seekLimits)
 
 // NetconJump connects to a launched CS2 and drives it to the moment.
 // Returns true when the seek was confirmed by the game's own console
-// output. Matches clip_record.py's netcon_jump().
+// output.
 //
-// Intended to run on a background goroutine (as clip_record.py's caller
-// runs it on a background thread): CS2 takes tens of seconds to reach the
+// Intended to run on a background goroutine: CS2 takes tens of seconds to reach the
 // demo, and whatever started it must not block on this. Failure is never
 // fatal - the F8 bind in the watch cfg is still armed, so the user can
 // always jump manually.

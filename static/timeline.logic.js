@@ -261,6 +261,74 @@
         return out;
     }
 
+    // ── The replayer's round-zoomed band ────────────────────────────────────
+    // The band shows one round, not the match: 19-30 rounds on one strip
+    // collapsed each round's kills and utility into a few pixels of ticks.
+
+    /**
+     * The tick span the band shows for round `i`: from the round going live
+     * (or from its start, when freeze time is shown) to the next round's
+     * start, so the post-round seconds belong to the round that just ended.
+     * `live` is the round clock's zero (freeze end).
+     * @param {Array<{start?: number, freeze_end?: number, end?: number}>} rounds
+     * @param {number} i
+     * @param {{freeze?: boolean, lastTick?: number}} [opts]
+     * @returns {?{from: number, to: number, live: number}}
+     */
+    function roundWindow(rounds, i, opts) {
+        const o = opts || {};
+        const r = rounds && rounds[i];
+        if (!r) return null;
+        const start = num(r.start), freezeEnd = num(r.freeze_end);
+        const live = freezeEnd != null ? freezeEnd : start;
+        const from = o.freeze ? (start != null ? start : live) : live;
+        const next = rounds[i + 1];
+        let to = next && num(next.start) != null ? num(next.start)
+               : num(r.end) != null ? num(r.end) : num(o.lastTick);
+        if (from == null || to == null) return null;
+        if (to <= from) to = from + 1;
+        return { from, to, live: live != null ? live : from };
+    }
+
+    const num = v => (typeof v === 'number' && isFinite(v) ? v : null);
+
+    /** Index of the round a tick belongs to: the last round started at or
+     *  before it (so post-round time stays with the round that ended), 0
+     *  before the first round, -1 with no rounds. */
+    function roundIndexAt(rounds, tick) {
+        if (!rounds || !rounds.length) return -1;
+        let lo = 0, hi = rounds.length - 1, ans = 0;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            const st = num(rounds[mid].start);
+            if (st != null && st <= tick) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+        }
+        return ans;
+    }
+
+    /** Where a tick sits on a band spanning sample indexes [fromIdx, toIdx],
+     *  0..1, clamped - the round-scoped twin of fracOfTick. */
+    function windowFrac(sortedTicks, fromIdx, toIdx, tick) {
+        if (!(toIdx > fromIdx)) return 0;
+        const f = (indexOfTick(sortedTicks, tick) - fromIdx) / (toIdx - fromIdx);
+        return Math.max(0, Math.min(1, f));
+    }
+
+    /** Round clock: seconds since the round went live as "m:ss" ("-0:05" in
+     *  freeze time). */
+    function roundClock(tick, liveTick, tickrate) {
+        const tr = tickrate || 64;
+        const secs = Math.round((tick - liveTick) / tr);
+        const a = Math.abs(secs);
+        return (secs < 0 ? '-' : '') + Math.floor(a / 60) + ':' + String(a % 60).padStart(2, '0');
+    }
+
+    /** Which lane of the band a marker shape goes on. */
+    function laneOf(shape) {
+        if (String(shape).startsWith('bomb')) return 'bomb';
+        return shape === 'kill' ? 'kills' : 'util';
+    }
+
     return { LAYERS, BOMB_EVENTS, fracOfTick, indexOfTick, gridSeconds, firstHalfSides, sideAt, viewerEvents,
-             layerCounts, layerState, legendGroups };
+             layerCounts, layerState, legendGroups, roundWindow, roundIndexAt, windowFrac, roundClock, laneOf };
 }));

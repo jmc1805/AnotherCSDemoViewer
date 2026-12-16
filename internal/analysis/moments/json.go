@@ -2,12 +2,9 @@ package moments
 
 import "github.com/cs2viewer/demoinfocs/internal/pyval"
 
-// This package stores Python's None as "" in string fields (see types.go's
-// package doc). On the wire those must be null again: the Python server
-// reads the .moments.json caches this package's index is written to, and
-// every JSON route built on the index is compared against Flask's output.
-// The route-level parity differ found exactly these fields holding None in
-// Python's index (Phase 4), and no others.
+// This package stores "no value" as "" in string fields (see types.go's
+// package doc). In the .moments.json cache and every JSON route built on
+// the index these fields are written as null instead.
 
 func nullIfEmpty(s string) any {
 	if s == "" {

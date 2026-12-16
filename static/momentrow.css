@@ -1,14 +1,12 @@
 /* momentrow.css - the one design for a "moment": the row itself, and the two
    media boxes that open under it.
  *
- * This block used to exist as three drifted copies (templates/match.html,
- * templates/player.html, templates/overwatch.html) of what is one component
- * built by three shared modules - static/momentrow.{logic.,}js for the row,
- * static/instantreplay.js for the 2D preview, static/clipbox.js for the
- * recorded in-game clip. The copies disagreed on colours (the player page's
- * multi-kill chip was --gold with a solid border, the match page's was
- * #f0b429 with a translucent one), on which text was --dim vs --dimmer, and
- * on the box shells. Loaded from _shell.html ahead of each page's own <style>
+ * One stylesheet for what is one component on three pages (match, player,
+ * overwatch), built by three shared modules - static/momentrow.{logic.,}js
+ * for the row, static/instantreplay.js for the 2D preview,
+ * static/clipbox.js for the recorded in-game clip - so the pages cannot
+ * drift apart on colours, text weights or box shells. Loaded from
+ * _shell.html ahead of each page's own <style>
  * block, so a page can still override a single value - overwatch.html's
  * smaller preview does exactly that by re-declaring --clip-w/--clip-h.
  *
@@ -122,6 +120,7 @@
     --kind-he:          #ff5ec8;
     --kind-molotov:     #ff8a1f;
     --kind-round:       var(--dim);
+    --kind-zone_visit:  #8fd16a;   /* a stay in a callout zone (unit "position") */
 }
 
 /* Moment-kind chip. */
@@ -143,11 +142,13 @@
 .hl-type.support     { --kc: var(--kind-support); }
 .hl-type.execute     { --kc: var(--kind-execute); }
 .hl-type.crossfire   { --kc: var(--kind-crossfire); }
+.hl-type.zone_visit  { --kc: var(--kind-zone_visit); }
 
 /* ── Row buttons ───────────────────────────────────────────────────────── */
 .ir-toggle,
 .clip-record-btn,
 .clip-close-btn,
+.clip-delete-btn,
 .mr-overlay-btn,
 .mr-delete-btn {
     font-family: var(--font-ui); font-size: .9em;
@@ -156,12 +157,28 @@
 }
 .ir-toggle { color: var(--accent); }
 .ir-toggle:hover { border-color: var(--accent); }
-.clip-record-btn, .clip-close-btn, .mr-overlay-btn, .mr-delete-btn { color: var(--dim); }
-/* Delete is the one destructive action a row offers (saved custom clips only). */
-.mr-delete-btn:hover { border-color: var(--loss); color: var(--loss); }
-.mr-delete-btn:disabled { opacity: .5; cursor: default; }
+.clip-record-btn, .clip-close-btn, .clip-delete-btn, .mr-overlay-btn, .mr-delete-btn { color: var(--dim); }
+/* The destructive actions: a saved custom clip (🗑) and a recorded clip file (🗑 clip). */
+.mr-delete-btn:hover, .clip-delete-btn:hover { border-color: var(--loss); color: var(--loss); }
+.mr-delete-btn:disabled, .clip-delete-btn:disabled { opacity: .5; cursor: default; }
 .clip-record-btn:hover, .mr-overlay-btn:hover { border-color: var(--accent); color: var(--text); }
 .clip-record-btn:disabled, .mr-overlay-btn:disabled { opacity: .5; cursor: default; }
+/* Overwatch moment verdicts (Cheat / Legit / Unsure): one segmented group,
+   the stored verdict filled in its own colour. Only the Overwatch card asks
+   for them (momentrow.logic.js verdictHtml). */
+.mr-verdict { display: inline-flex; white-space: nowrap; }
+.mr-verdict-btn {
+    font-family: var(--font-ui); font-size: .85em; color: var(--dimmer);
+    background: none; border: 1px solid var(--border); padding: .25em .5em; cursor: pointer;
+}
+.mr-verdict-btn + .mr-verdict-btn { border-left: none; }
+.mr-verdict-btn:first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
+.mr-verdict-btn:last-child  { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.mr-verdict-btn:hover { color: var(--text); }
+.mr-verdict-btn:disabled { opacity: .5; cursor: default; }
+.mr-verdict-btn.active-cheat  { color: var(--loss); background: color-mix(in srgb, var(--loss) 14%, transparent); }
+.mr-verdict-btn.active-legit  { color: var(--win);  background: color-mix(in srgb, var(--win) 14%, transparent); }
+.mr-verdict-btn.active-unsure { color: var(--gold); background: color-mix(in srgb, var(--gold) 14%, transparent); }
 /* A recorded clip shorter than the tick window it is filed under. The pair of
    media boxes only means anything if both show the same moment at the same
    length, so the mismatch is visible on the row before the box is opened -

@@ -1,13 +1,9 @@
 package cliprecord
 
-// This file is the settings/identity half of clip_record.py, pulled ahead of
-// Phase 6 because Phase 4's routes need it even though they never launch
-// CS2: /settings renders the capture options, and every moment row
+// Clip settings and clip identity, which routes need even when they never
+// launch CS2: /settings renders the capture options, and every moment row
 // (/analyser/query, /match/highlights, /player/<name>/highlights,
 // /overwatch) re-attaches clip_url by looking for a recorded clip on disk.
-// Same move as Phase 2's early internal/analysis/weaponclass split. The
-// launch/record half (cfg generation, HLAE, ffmpeg, watch mode) is still
-// Phase 6's.
 
 import (
 	"crypto/sha1"
@@ -25,7 +21,7 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/pyval"
 )
 
-// RiskNotice matches clip_record.py's RISK_NOTICE, shown on Settings.
+// RiskNotice is the VAC-risk warning shown on Settings.
 const RiskNotice = "HLAE injects a DLL into CS2 to capture frames. While used safely here " +
 	"for offline demo review, this workflow isn't officially sanctioned by " +
 	"Valve. CS2 force-closes after recording as a safeguard, but verify it " +
@@ -44,7 +40,7 @@ type ResolutionPreset struct {
 	Width, Height int
 }
 
-// ClipResolutionPresets matches CLIP_RESOLUTION_PRESETS, in order.
+// ClipResolutionPresets are the capture sizes Settings offers, in order.
 var ClipResolutionPresets = []ResolutionPreset{
 	{"Game default", 0, 0},
 	{"1280 x 720 (16:9)", 1280, 720},
@@ -60,10 +56,10 @@ var ClipResolutionPresets = []ResolutionPreset{
 // cs2ExeSuffix matches _CS2_EXE_SUFFIX: where cs2.exe lives in an install.
 var cs2ExeSuffix = filepath.Join("game", "bin", "win64", "cs2.exe")
 
-// CS2ExePath matches cs2_exe_path().
+// CS2ExePath is cs2.exe under the game dir.
 func CS2ExePath(gameDir string) string { return filepath.Join(gameDir, cs2ExeSuffix) }
 
-// HLAEHookDLLPath matches hlae_hook_dll_path(): AfxHookSource2.dll in
+// HLAEHookDLLPath is AfxHookSource2.dll in
 // HLAE's x64/ subfolder.
 func HLAEHookDLLPath(hlaeExe string) string {
 	return filepath.Join(filepath.Dir(hlaeExe), "x64", "AfxHookSource2.dll")
@@ -74,7 +70,7 @@ func isFile(p string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// LoadCS2GameDir matches load_cs2_game_dir(): "" when unset.
+// LoadCS2GameDir returns the saved CS2 game dir, or "" when unset.
 func LoadCS2GameDir(cfg *paths.Config) string {
 	raw, err := os.ReadFile(cfg.CS2GameDirFile)
 	if err != nil {
@@ -83,10 +79,10 @@ func LoadCS2GameDir(cfg *paths.Config) string {
 	return pyStrip(string(raw))
 }
 
-// pyStrip is str.strip() (Python strips Unicode whitespace, as TrimSpace).
+// pyStrip trims Unicode whitespace from both ends.
 func pyStrip(s string) string { return strings.TrimSpace(s) }
 
-// SaveCS2GameDir matches save_cs2_game_dir(): an empty value deletes the file.
+// SaveCS2GameDir saves the CS2 game dir; an empty value deletes the file.
 func SaveCS2GameDir(cfg *paths.Config, value string) error {
 	if err := os.MkdirAll(cfg.AnalysisDataDir, 0o755); err != nil {
 		return err
@@ -107,8 +103,8 @@ func atomicWriteFile(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
-// Settings is load_settings()'s return dict. Optional paths/sizes are nil
-// for Python's None.
+// Settings are the loaded clip settings. Optional paths/sizes are nil when
+// unset.
 type Settings struct {
 	CS2GameDir    *string
 	HLAEPath      any // whatever JSON value the file holds (normally str|None)
@@ -120,14 +116,14 @@ type Settings struct {
 	ClipCrosshair bool
 }
 
-// SettingsPath matches SETTINGS_PATH.
+// SettingsPath is clip_settings.json in the analysis data dir.
 func SettingsPath(cfg *paths.Config) string {
 	return filepath.Join(cfg.AnalysisDataDir, "clip_settings.json")
 }
 
-// LoadSettings matches load_settings(), including the one-time migration of
+// LoadSettings reads the clip settings, including the one-time migration of
 // the legacy per-tool cs2_path key. A malformed clip_settings.json is an
-// error, as json.load raising is in Python.
+// error.
 func LoadSettings(cfg *paths.Config) (*Settings, error) {
 	data := pyval.NewDict()
 	if raw, err := os.ReadFile(SettingsPath(cfg)); err == nil {
@@ -167,8 +163,8 @@ func LoadSettings(cfg *paths.Config) (*Settings, error) {
 	return s, nil
 }
 
-// SaveSettings matches save_settings() for the keys the Settings route
-// passes (it never passes cs2_game_dir).
+// SaveSettings writes the keys the Settings route passes (it never passes
+// cs2_game_dir).
 func SaveSettings(cfg *paths.Config, hlaePath, ffmpegPath string, vacAck bool, width, height any, hud, crosshair bool) error {
 	w, h := NormalizeResolution(width, height)
 	if err := os.MkdirAll(cfg.AnalysisDataDir, 0o755); err != nil {
@@ -202,10 +198,9 @@ func SaveSettings(cfg *paths.Config, hlaePath, ffmpegPath string, vacAck bool, w
 	return atomicWriteFile(SettingsPath(cfg), pyval.TextMode(text))
 }
 
-// NormalizeResolution matches normalize_resolution(): even ints clamped to
-// [ClipMinDim, ClipMaxDim], or (nil, nil) for "game default". Accepts what
-// Python's int() accepts: ints, floats (truncated), bools and integer
-// strings.
+// NormalizeResolution returns even ints clamped to [ClipMinDim, ClipMaxDim],
+// or (nil, nil) for "game default". Accepts ints, floats (truncated), bools
+// and integer strings.
 func NormalizeResolution(width, height any) (*int, *int) {
 	w, ok1 := pyInt(width)
 	h, ok2 := pyInt(height)
@@ -226,7 +221,8 @@ func pyInt(v any) (int, bool) {
 	return int(i), err == nil
 }
 
-// FrameBytesPerSecond matches frame_bytes_per_second(); 0 means None.
+// FrameBytesPerSecond is the raw 24-bit frame data captured per second of
+// demo; 0 when the size is the game default (unknown).
 func FrameBytesPerSecond(width, height int) int64 {
 	if width == 0 || height == 0 {
 		return 0
@@ -234,7 +230,7 @@ func FrameBytesPerSecond(width, height int) int64 {
 	return int64(width) * int64(height) * 3 * TickRate
 }
 
-// SettingsReady matches settings_ready().
+// SettingsReady reports whether everything recording needs is configured.
 func SettingsReady(s *Settings) bool {
 	if !s.VACRiskAck || s.CS2GameDir == nil || !isFile(CS2ExePath(*s.CS2GameDir)) {
 		return false
@@ -252,8 +248,8 @@ var cs2Candidates = []string{
 	`C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive`,
 }
 
-// AutodetectCS2GameDir matches autodetect_paths()['cs2_game_dir']: "" when
-// no candidate is an install.
+// AutodetectCS2GameDir is the first candidate that is a CS2 install, or ""
+// when none is.
 func AutodetectCS2GameDir() string {
 	for _, c := range append(append([]string{}, cs2Candidates...), linuxCS2Candidates()...) {
 		if CS2Installed(c) {
@@ -265,22 +261,22 @@ func AutodetectCS2GameDir() string {
 
 // ── Clip identity / persistence ───────────────────────────────────────────
 
-// ClipIDFor matches clip_id_for(): the first 12 hex chars of
+// ClipIDFor is the first 12 hex chars of
 // sha1("<match>|<start>|<end>|<player>"). Content-addressed, so moving a
-// tick window orphans the recording (see CLAUDE.md).
+// tick window orphans the recording.
 func ClipIDFor(matchID string, startTick, endTick int, focusPlayer string) string {
 	sum := sha1.Sum([]byte(fmt.Sprintf("%s|%d|%d|%s", matchID, startTick, endTick, focusPlayer)))
 	return hex.EncodeToString(sum[:])[:12]
 }
 
-// ClipFilePath matches clip_file_path().
+// ClipFilePath is <ClipsDir>/<matchID>/<clipID>.mp4.
 func ClipFilePath(cfg *paths.Config, matchID, clipID string) string {
 	return filepath.Join(cfg.ClipsDir, matchID, clipID+".mp4")
 }
 
 // CustomClipsPath is the user's saved custom clips for one match - a list of
-// named windows kept beside the recordings they name (see DESIGN.md, "Custom
-// clips"). Without it a hand-picked window is orphaned the moment its page
+// named windows kept beside the recordings they name. Without it a
+// hand-picked window is orphaned the moment its page
 // closes, because nothing else remembers the ticks its hash was built from.
 func CustomClipsPath(cfg *paths.Config, matchID string) string {
 	return filepath.Join(clipsDir(cfg, matchID), "custom.json")
@@ -295,7 +291,8 @@ const (
 	MaxCustomClipTicks = 120 * 64
 )
 
-// ExistingClipFile matches existing_clip_file(): "<id>.mp4" or "".
+// ExistingClipFile is the recorded clip's file name, "<id>.mp4", or "" when
+// there is none.
 func ExistingClipFile(cfg *paths.Config, matchID string, startTick, endTick int, focusPlayer string) string {
 	id := ClipIDFor(matchID, startTick, endTick, focusPlayer)
 	if isFile(ClipFilePath(cfg, matchID, id)) {
@@ -304,10 +301,11 @@ func ExistingClipFile(cfg *paths.Config, matchID string, startTick, endTick int,
 	return ""
 }
 
-// ClipLengthTolerance matches CLIP_LENGTH_TOLERANCE (seconds).
+// ClipLengthTolerance is how much shorter than its window (seconds) a clip
+// may be before it counts as cut short.
 const ClipLengthTolerance = 0.15
 
-// MP4DurationSeconds matches mp4_duration_seconds(): the moov/mvhd
+// MP4DurationSeconds is the moov/mvhd
 // duration, or ok=false when the file can't be read or isn't an mp4.
 func MP4DurationSeconds(path string) (float64, bool) {
 	f, err := os.Open(path)
@@ -398,7 +396,7 @@ func mvhdDuration(f io.ReadSeeker, start, end int64, depth int) (float64, bool) 
 	return 0, false
 }
 
-// ClipLengthMismatch matches clip_length_mismatch(): (actual, expected, true)
+// ClipLengthMismatch returns (actual, expected, true)
 // when the file is shorter than its window by more than the tolerance.
 func ClipLengthMismatch(path string, startTick, endTick int) (actual, expected float64, short bool) {
 	expected = math.Max(0, float64(endTick-startTick)/float64(TickRate))

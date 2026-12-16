@@ -1,5 +1,9 @@
-// CS2 demo parser - outputs the exact JSON schema that viewer.js + match.html expect.
-// Usage: parser -demo <path.dem> -out <master.json> -chunks <chunks_dir>
+// Command parser reads a CS2 demo and writes the match JSON that the pages
+// (viewer.js, match.html) and internal/analysis read, plus the tick chunks
+// the 2D replay streams (chunks_v2.go). internal/webserver runs it as a
+// subprocess per upload and reads its PROGRESS lines from stdout.
+//
+// Usage: parser -demo <path.dem> -out <master.json> -chunks <chunks_dir> [-chunks-v2] [-no-json-chunks]
 package main
 
 import (
@@ -18,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cs2viewer/demoinfocs/internal/demofile"
 	dem "github.com/markus-wa/demoinfocs-golang/v5/pkg/demoinfocs"
 	"github.com/markus-wa/demoinfocs-golang/v5/pkg/demoinfocs/common"
 	"github.com/markus-wa/demoinfocs-golang/v5/pkg/demoinfocs/events"
@@ -79,9 +84,9 @@ type Kill struct {
 	Suicide       bool   `json:"suicide,omitempty"`
 
 	// Where the duel happened, in world units - the attacker's position and
-	// the victim's, both read at the kill event. Additive (absent on matches
-	// parsed before 2026-08-19): analysis/moments.py gates on victim_x via the
-	// index's `kill_coords` cap, and the analyser's result heatmap plots a
+	// the victim's, both read at the kill event. Absent on older parses:
+	// internal/analysis/moments gates on victim_x via the index's
+	// `kill_coords` cap, and the analyser's result heatmap plots a
 	// kill at the attacker's spot and a death at the victim's. No omitempty:
 	// 0 is a legal world coordinate, so "absent" and "zero" have to stay
 	// distinguishable.
@@ -118,7 +123,7 @@ type Shot struct {
 	PlayerName string `json:"player_name"`
 	PlayerSide string `json:"player_side"`
 	Weapon     string `json:"weapon"`
-	// Ground-truth aim at the moment of fire (plan §1.5): the first-person
+	// Ground-truth aim at the moment of fire: the first-person
 	// camera snaps to these regardless of snapshot sampling.
 	Yaw   float64 `json:"yaw"`
 	Pitch float64 `json:"pitch"`
@@ -134,21 +139,21 @@ type SmokeEvent struct {
 	Y           float64 `json:"Y"`
 	Z           float64 `json:"Z"`
 	ThrowerName string  `json:"thrower_name"`
-	// Additive, infernos only (2026-07-18): "Molotov" | "Incendiary", and the
+	// Infernos only: "Molotov" | "Incendiary", and the
 	// fire-cell ignition timeline sampled from Inferno.Fires() in FrameDone -
 	// lets the 2D viewer draw the true spreading footprint. Empty on smokes
 	// and on matches parsed before these fields existed (frontend falls back
 	// to trajectory correlation + radial approximation, see utilfx.logic.js).
 	Weapon string     `json:"weapon,omitempty"`
 	Cells  []FireCell `json:"cells,omitempty"`
-	// Additive, smokes only (2026-09-18): the smoke's decoded voxel
+	// Smokes only: the smoke's decoded voxel
 	// footprint, flat quads [dx, dy, dist, arrive, ...] - see smokevoxels.go.
 	// Absent on old parses and on smokes whose voxel stream never arrived.
 	Voxels []int `json:"voxels,omitempty"`
 }
 
 // FireCell is one fire spot's first-seen (ignition) tick and position, and
-// (additive, 2026-09-18) the tick it went out. End is absent on old parses
+// the tick it went out. End is absent on old parses
 // and for a cell still burning when the inferno expired; a cell that goes out
 // and re-ignites keeps its first ignition and loses End.
 type FireCell struct {
@@ -191,7 +196,7 @@ type GrenadeTrajectory struct {
 // BombEvent is one entry on the round's single bomb timeline. Event is one of
 // the "where is the bomb" states (plant, defuse, pickup, drop, detonate) or one
 // of the in-progress actions (plant_begin, plant_abort, defuse_start,
-// defuse_abort) added 2026-09-10 so the 2D viewer can show a plant/defuse
+// defuse_abort), so the 2D viewer can show a plant/defuse
 // actually happening instead of only its outcome.
 //
 // HasKit is a pointer with omitempty on purpose: it is meaningful ONLY on
@@ -410,12 +415,32 @@ func teamStr(t common.Team) string {
 	}
 }
 
-func pName(p *common.Player) string {
+// pName is a player's name as every output of this parse spells it.
+// Everything downstream keys players by name, and the v2 chunk format gives
+// each name one slot - so two different players sharing a display name
+// desynced a whole chunk. The first SteamID seen with a name keeps it; a
+// later one becomes "name (2)". Bots (SteamID 0) keep their own names.
+func (c *collector) pName(p *common.Player) string {
 	if p == nil {
 		return ""
 	}
-	return p.Name
+	id := p.SteamID64
+	if id == 0 {
+		return p.Name
+	}
+	if u, ok := c.uniqueName[id]; ok && u.base == p.Name {
+		return u.name
+	}
+	n := p.Name
+	for i := 2; c.nameOwner[n] != 0 && c.nameOwner[n] != id; i++ {
+		n = fmt.Sprintf("%s (%d)", p.Name, i)
+	}
+	c.nameOwner[n] = id
+	c.uniqueName[id] = uniqueName{base: p.Name, name: n}
+	return n
 }
+
+type uniqueName struct{ base, name string }
 
 func pSide(p *common.Player) string {
 	if p == nil {
@@ -454,6 +479,16 @@ func bombSiteStr(site rune) (short string, full string) {
 	default:
 		return "", "not_planted"
 	}
+}
+
+// sortedKeys returns a map's int keys in ascending order.
+func sortedKeys[V any](m map[int]V) []int {
+	keys := make([]int, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+	return keys
 }
 
 func safeScalar(v float64) float64 {
@@ -671,6 +706,9 @@ type collector struct {
 
 	ranks    map[uint64]*PlayerRank // steamID64 -> rank
 	steamIDs map[string]uint64      // name -> steamID64 (for v2 chunk player table)
+
+	nameOwner  map[string]uint64     // output name -> the SteamID it belongs to (pName)
+	uniqueName map[uint64]uniqueName // SteamID -> its display name and output name
 }
 
 func newCollector() *collector {
@@ -679,6 +717,8 @@ func newCollector() *collector {
 		pendingSmokes:   make(map[int]*smokeState),
 		pendingInfernos: make(map[int]*smokeState),
 		steamIDs:        make(map[string]uint64),
+		nameOwner:       make(map[string]uint64),
+		uniqueName:      make(map[uint64]uniqueName),
 		seenGrenades:    make(map[int]bool),
 		lastFireNade:    make(map[string]string),
 		ranks:           make(map[uint64]*PlayerRank),
@@ -701,11 +741,10 @@ func (c *collector) register(p dem.Parser) {
 		// start. Overwritten below by the real RoundFreezetimeEnd tick - this
 		// value only survives if that event never fires for the round.
 		//
-		// It survived on every round before this change, and 15 s is simply
-		// not the freeze time in a Premier/MM match (20 s is), so the 2D
-		// replayer's clock switched out of FREEZE five seconds early and was
-		// already counting down when the round actually went live: the pistol
-		// round read 1:45 at the moment it should have read 1:55.
+		// 15 s is not the freeze time in a Premier/MM match (20 s is), so
+		// leaving it would switch the 2D replayer's clock out of FREEZE five
+		// seconds early, already counting down when the round actually goes
+		// live: the pistol round would read 1:45 when it should read 1:55.
 		approxFreezeEnd := tick + 960
 		rs := &roundState{
 			num:       c.roundN,
@@ -786,7 +825,7 @@ func (c *collector) register(p dem.Parser) {
 		r.RankChange = int(math.Round(float64(e.RankChange)))
 		r.Wins = e.WinCount
 		if e.Player != nil {
-			r.Name = e.Player.Name
+			r.Name = c.pName(e.Player)
 			r.RankType = e.Player.RankType()
 		}
 	})
@@ -814,21 +853,21 @@ func (c *collector) register(p dem.Parser) {
 			c.kitSeq++
 			id := fmt.Sprintf("kit-%d-%d", c.roundN, c.kitSeq)
 			c.groundKits[id] = &groundKit{x: vx, y: vy, z: vz}
-			c.hadKit[e.Victim.Name] = false
+			c.hadKit[c.pName(e.Victim)] = false
 			c.items = append(c.items, DroppedItem{
 				Tick: p.CurrentFrame(), Event: "drop",
 				X: vx, Y: vy, Z: vz,
-				Weapon: "item_defuser", Name: e.Victim.Name, ItemID: id,
+				Weapon: "item_defuser", Name: c.pName(e.Victim), ItemID: id,
 			})
 		}
 		c.kills = append(c.kills, Kill{
 			Tick:          p.CurrentFrame(),
 			RoundNum:      c.roundN,
-			AttackerName:  pName(e.Killer),
+			AttackerName:  c.pName(e.Killer),
 			AttackerSide:  pSide(e.Killer),
-			VictimName:    e.Victim.Name,
+			VictimName:    c.pName(e.Victim),
 			VictimSide:    teamStr(e.Victim.Team),
-			AssisterName:  pName(e.Assister),
+			AssisterName:  c.pName(e.Assister),
 			AssistFlash:   e.Assister != nil && e.AssistedFlash,
 			Weapon:        weaponName(e.Weapon),
 			Headshot:      e.IsHeadshot,
@@ -855,9 +894,9 @@ func (c *collector) register(p dem.Parser) {
 		c.damage = append(c.damage, Damage{
 			Tick:         p.CurrentFrame(),
 			RoundNum:     c.roundN,
-			AttackerName: pName(e.Attacker),
+			AttackerName: c.pName(e.Attacker),
 			AttackerSide: pSide(e.Attacker),
-			VictimName:   e.Player.Name,
+			VictimName:   c.pName(e.Player),
 			VictimSide:   teamStr(e.Player.Team),
 			DmgHealth:    e.HealthDamage,
 			Weapon:       weaponName(e.Weapon),
@@ -878,7 +917,7 @@ func (c *collector) register(p dem.Parser) {
 		}
 		c.shots = append(c.shots, Shot{
 			Tick:       p.CurrentFrame(),
-			PlayerName: e.Shooter.Name,
+			PlayerName: c.pName(e.Shooter),
 			PlayerSide: teamStr(e.Shooter.Team),
 			Weapon:     weaponName(e.Weapon),
 			Yaw:        safeScalar(float64(e.Shooter.ViewDirectionX())),
@@ -897,9 +936,9 @@ func (c *collector) register(p dem.Parser) {
 		}
 		c.blind = append(c.blind, Blind{
 			Tick:          p.CurrentFrame(),
-			AttackerName:  e.Attacker.Name,
+			AttackerName:  c.pName(e.Attacker),
 			AttackerSide:  teamStr(e.Attacker.Team),
-			VictimName:    e.Player.Name,
+			VictimName:    c.pName(e.Player),
 			VictimSide:    teamStr(e.Player.Team),
 			BlindDuration: e.FlashDuration().Seconds(),
 		})
@@ -909,7 +948,7 @@ func (c *collector) register(p dem.Parser) {
 	p.RegisterEventHandler(func(e events.SmokeStart) {
 		thrower := ""
 		if e.Thrower != nil {
-			thrower = e.Thrower.Name
+			thrower = c.pName(e.Thrower)
 		}
 		x, y := safeXY(e.Position.X, e.Position.Y)
 		c.pendingSmokes[e.GrenadeEntityID] = &smokeState{
@@ -944,7 +983,7 @@ func (c *collector) register(p dem.Parser) {
 		}
 		thrower := ""
 		if t := e.Inferno.Thrower(); t != nil {
-			thrower = t.Name
+			thrower = c.pName(t)
 		}
 		// Hull may be empty at InfernoStart (fire cells not yet registered);
 		// InfernoExpired overrides with the fully-expanded hull centroid.
@@ -1005,7 +1044,7 @@ func (c *collector) register(p dem.Parser) {
 		}
 		thrower := ""
 		if pr.Thrower != nil {
-			thrower = pr.Thrower.Name
+			thrower = c.pName(pr.Thrower)
 		}
 		pos := pr.Position()
 		x, y := safeXY(pos.X, pos.Y)
@@ -1020,16 +1059,16 @@ func (c *collector) register(p dem.Parser) {
 	// from the demo's own flashbang_detonate game event and once from the
 	// projectile entity's OnDestroy, a "mimic Source 1 game events" shim that
 	// is not disabled when the real event is present. Both land on the same
-	// frame, from the same thrower, a few hundredths of a unit apart. Measured
-	// 2026-09-27: every corpus match carried exactly 2× its flashes (3576 rows,
-	// 1788 flashes), which doubled every flash count downstream. HE, smokes and
-	// infernos have no such shim and were never doubled. The first copy wins.
+	// frame, from the same thrower, a few hundredths of a unit apart. Measured:
+	// every test match carried exactly 2× its flashes (3576 rows, 1788
+	// flashes), which would double every flash count downstream. HE, smokes
+	// and infernos have no such shim. The first copy wins.
 	var flashFrame int = -1
 	flashSeen := map[string]bool{}
 	p.RegisterEventHandler(func(e events.FlashExplode) {
 		thrower := ""
 		if e.Thrower != nil {
-			thrower = e.Thrower.Name
+			thrower = c.pName(e.Thrower)
 		}
 		if f := p.CurrentFrame(); f != flashFrame {
 			flashFrame = f
@@ -1049,7 +1088,7 @@ func (c *collector) register(p dem.Parser) {
 	p.RegisterEventHandler(func(e events.HeExplode) {
 		thrower := ""
 		if e.Thrower != nil {
-			thrower = e.Thrower.Name
+			thrower = c.pName(e.Thrower)
 		}
 		x, y := safeXY(e.Position.X, e.Position.Y)
 		c.he = append(c.he, GrenadeDetonate{
@@ -1060,7 +1099,7 @@ func (c *collector) register(p dem.Parser) {
 	// ── Bomb ───────────────────────────────────────────────────────────────────
 	p.RegisterEventHandler(func(e events.BombPlanted) {
 		tick := p.CurrentFrame()
-		name := pName(e.Player)
+		name := c.pName(e.Player)
 		short, full := bombSiteStr(rune(e.Site))
 		if c.current != nil {
 			c.current.bombPlant = intPtr(tick)
@@ -1090,7 +1129,7 @@ func (c *collector) register(p dem.Parser) {
 		}
 		c.bomb = append(c.bomb, BombEvent{
 			Tick: tick, Event: "defuse",
-			X: bx, Y: by, Name: pName(e.Player),
+			X: bx, Y: by, Name: c.pName(e.Player),
 		})
 	})
 
@@ -1103,15 +1142,13 @@ func (c *collector) register(p dem.Parser) {
 		}
 		c.bomb = append(c.bomb, BombEvent{
 			Tick: tick, Event: "pickup",
-			X: bx, Y: by, Name: pName(e.Player),
+			X: bx, Y: by, Name: c.pName(e.Player),
 		})
 	})
 
-	// events.BombExplode DOES exist in v5. The comment that used to sit here
-	// said otherwise and inferred detonation from RoundEnd's TargetBombed
-	// reason - but it named `BombExploded`, which is not the identifier. The
-	// cost was a real one: viewer.js's clock has a `case 'detonate'` branch
-	// that could never fire, because nothing ever emitted that event.
+	// events.BombExplode (not `BombExploded`) exists in v5, so detonation is
+	// taken from it rather than inferred from RoundEnd's TargetBombed reason.
+	// viewer.js's clock has a `case 'detonate'` branch that relies on it.
 	p.RegisterEventHandler(func(e events.BombExplode) {
 		tick := p.CurrentFrame()
 		bx, by := 0.0, 0.0
@@ -1121,7 +1158,7 @@ func (c *collector) register(p dem.Parser) {
 		}
 		c.bomb = append(c.bomb, BombEvent{
 			Tick: tick, Event: "detonate",
-			X: bx, Y: by, Name: pName(e.Player),
+			X: bx, Y: by, Name: c.pName(e.Player),
 		})
 	})
 
@@ -1152,14 +1189,14 @@ func (c *collector) register(p dem.Parser) {
 		}
 		c.bomb = append(c.bomb, BombEvent{
 			Tick: tick, Event: "plant_begin",
-			X: bx, Y: by, Name: pName(e.Player), Bombsite: sitePtr,
+			X: bx, Y: by, Name: c.pName(e.Player), Bombsite: sitePtr,
 		})
 	})
 
 	p.RegisterEventHandler(func(e events.BombPlantAborted) {
 		c.bomb = append(c.bomb, BombEvent{
 			Tick: p.CurrentFrame(), Event: "plant_abort",
-			Name: pName(e.Player),
+			Name: c.pName(e.Player),
 		})
 	})
 
@@ -1173,14 +1210,14 @@ func (c *collector) register(p dem.Parser) {
 		hasKit := e.HasKit
 		c.bomb = append(c.bomb, BombEvent{
 			Tick: tick, Event: "defuse_start",
-			X: bx, Y: by, Name: pName(e.Player), HasKit: &hasKit,
+			X: bx, Y: by, Name: c.pName(e.Player), HasKit: &hasKit,
 		})
 	})
 
 	p.RegisterEventHandler(func(e events.BombDefuseAborted) {
 		c.bomb = append(c.bomb, BombEvent{
 			Tick: p.CurrentFrame(), Event: "defuse_abort",
-			Name: pName(e.Player),
+			Name: c.pName(e.Player),
 		})
 	})
 
@@ -1193,7 +1230,7 @@ func (c *collector) register(p dem.Parser) {
 		}
 		c.bomb = append(c.bomb, BombEvent{
 			Tick: tick, Event: "drop",
-			X: bx, Y: by, Name: pName(e.Player),
+			X: bx, Y: by, Name: c.pName(e.Player),
 		})
 	})
 
@@ -1238,7 +1275,7 @@ func (c *collector) register(p dem.Parser) {
 			x, y := safeXY(pos.X, pos.Y)
 			thrower := ""
 			if g.Thrower != nil {
-				thrower = g.Thrower.Name
+				thrower = c.pName(g.Thrower)
 			}
 			gtype := grenadeTypeName(g.WeaponInstance.Type)
 			if gtype == "Molotov" || gtype == "Incendiary" {
@@ -1274,7 +1311,7 @@ func (c *collector) register(p dem.Parser) {
 				continue
 			}
 			if w.Owner != nil {
-				c.lastWeaponOwner[id] = pName(w.Owner)
+				c.lastWeaponOwner[id] = c.pName(w.Owner)
 			}
 			onGround := w.Owner == nil
 			if onGround == c.groundWeapons[id] {
@@ -1294,7 +1331,7 @@ func (c *collector) register(p dem.Parser) {
 				c.items = append(c.items, DroppedItem{
 					Tick: tick, Event: "pickup",
 					X: wx, Y: wy, Z: safeScalar(pos.Z),
-					Weapon: weaponName(w), Name: pName(w.Owner),
+					Weapon: weaponName(w), Name: c.pName(w.Owner),
 					ItemID: w.UniqueID2().String(),
 				})
 				delete(c.groundWeapons, id)
@@ -1359,7 +1396,8 @@ func (c *collector) register(p dem.Parser) {
 			pos := pl.Position()
 			px, py := safeXY(pos.X, pos.Y)
 			pz := safeScalar(pos.Z)
-			c.steamIDs[pl.Name] = pl.SteamID64
+			name := c.pName(pl)
+			c.steamIDs[name] = pl.SteamID64
 			// Eye height above the feet origin tracks crouch state. PositionEyes
 			// may report invalid data on some frames (second return false) - fall
 			// back to standing eye height.
@@ -1375,7 +1413,7 @@ func (c *collector) register(p dem.Parser) {
 			// which also correctly ignores a CT who buys a second kit while
 			// standing on a dead teammate's.
 			hasKit := pl.HasDefuseKit()
-			if hasKit && !c.hadKit[pl.Name] {
+			if hasKit && !c.hadKit[name] {
 				bestID, bestD := "", kitPickupRadius
 				for id, k := range c.groundKits {
 					d := math.Hypot(px-k.x, py-k.y)
@@ -1389,12 +1427,12 @@ func (c *collector) register(p dem.Parser) {
 					// item_id) - same as the weapon path above.
 					c.items = append(c.items, DroppedItem{
 						Tick: tick, Event: "pickup",
-						Weapon: "item_defuser", Name: pl.Name, ItemID: bestID,
+						Weapon: "item_defuser", Name: name, ItemID: bestID,
 					})
 					delete(c.groundKits, bestID)
 				}
 			}
-			c.hadKit[pl.Name] = hasKit
+			c.hadKit[name] = hasKit
 
 			fd := 0.0
 			if dur := pl.FlashDurationTime(); dur > 0 {
@@ -1406,13 +1444,13 @@ func (c *collector) register(p dem.Parser) {
 			}
 			c.tickData[tick] = append(c.tickData[tick], PlayerTick{
 				Tick:          tick,
-				Name:          pl.Name,
+				Name:          name,
 				Side:          side,
 				X:             px,
 				Y:             py,
 				Z:             pz,
 				Health:        pl.Health(),
-				Yaw:           float64(pl.ViewDirectionX()),
+				Yaw:           safeScalar(float64(pl.ViewDirectionX())),
 				Pitch:         safeScalar(float64(pl.ViewDirectionY())),
 				EyeZ:          eyeZ,
 				FlashDuration: fd,
@@ -1443,7 +1481,7 @@ func (c *collector) register(p dem.Parser) {
 // otherwise be scored as if they were part of the match.
 //
 // `events.MatchStart` is the marker, and the rule is general rather than
-// FACEIT-specific: measured against this repo's corpus, a Valve MM demo fires
+// FACEIT-specific: measured against real demos, a Valve MM demo fires
 // it at the same frame as its first RoundStart (nothing is dropped) and an
 // ESL/pro demo never fires it at all (nothing is dropped). A knife round is a
 // knife round wherever it is played, so nothing here tests the mode.
@@ -1707,14 +1745,15 @@ func readDemoMeta(demoPath string) (mapName, mode, server string) {
 	mode = "mm"
 	mapName = "unknown"
 
-	f, err := os.Open(demoPath)
+	// demofile.Open: the demo may be stored zstd-compressed ("x.dem.zst").
+	f, err := demofile.Open(demoPath)
 	if err != nil {
 		return
 	}
 	defer f.Close()
 
 	buf := make([]byte, 4096)
-	n, _ := f.Read(buf)
+	n, _ := io.ReadFull(f, buf)
 	content := string(buf[:n])
 
 	if name := parseMapName(content); name != "" {
@@ -1734,7 +1773,7 @@ func readDemoMeta(demoPath string) (mapName, mode, server string) {
 // the demo and must not share a pool with unranked Valve matchmaking.
 //
 // "valve" matches the server name ("Valve Counter-Strike 2 eu_west Server
-// (…)"), never a bare "valve": every header in this repo's corpus also
+// (…)"), never a bare "valve": every header in the demos tested also
 // carries a "valve_demo_2" stamp, which a FACEIT or ESL demo would carry too.
 // FACEIT is tested first for the reason modeFromHeader gives.
 func serverFromHeader(content string) string {
@@ -1749,8 +1788,7 @@ func serverFromHeader(content string) string {
 }
 
 // modeFromHeader reads the mode out of a demo header's server name, the one
-// thing a demo states about where it was played. Measured across this repo's
-// corpus:
+// thing a demo states about where it was played. Measured across real demos:
 //
 //	Valve MM       "Valve Counter-Strike 2 eu_west Server (srcds423-fra2…)"
 //	Valve Premier  the same, carrying the word "premier"
@@ -1809,7 +1847,7 @@ func extractTimestamp(demoPath string) string {
 
 // ── Progress reporting ────────────────────────────────────────────────────────
 //
-// app.py reads these lines off the parser's stdout to drive the dashboard's
+// internal/webserver reads these lines off the parser's stdout to drive the dashboard's
 // per-match progress bar. Format, one per line:
 //
 //	PROGRESS <stage> <0..1>
@@ -1897,9 +1935,20 @@ func main() {
 	if st, statErr := f.Stat(); statErr == nil {
 		demoSize = st.Size()
 	}
+	// Counted on the FILE side, so for a compressed demo ("x.dem.zst") the
+	// progress fraction is compressed bytes read of the compressed size.
 	counted := &countingReader{r: f}
+	var demoStream io.Reader = counted
+	if demofile.IsCompressed(*demoPath) {
+		dec, err := demofile.WrapReader(counted, nil)
+		if err != nil {
+			log.Fatalf("open demo: %v", err)
+		}
+		defer dec.Close()
+		demoStream = dec
+	}
 
-	parser := dem.NewParser(counted)
+	parser := dem.NewParser(demoStream)
 
 	col := newCollector()
 	col.register(parser)
@@ -1914,19 +1963,23 @@ func main() {
 	close(stopProgress)
 	reportProgress("parse", 1)
 
-	// Flush unfinished smokes with approximate end tick
-	for id, s := range col.pendingSmokes {
+	// Flush unfinished smokes with approximate end tick, in entity order so
+	// the output does not depend on map iteration. Z is kept: floor and zone
+	// assignment on multi-level maps reads it.
+	for _, id := range sortedKeys(col.pendingSmokes) {
+		s := col.pendingSmokes[id]
 		col.smokes = append(col.smokes, SmokeEvent{
 			StartTick: s.startTick, EndTick: s.startTick + smokeDuration,
-			X: s.x, Y: s.y, ThrowerName: s.thrower,
+			X: s.x, Y: s.y, Z: s.z, ThrowerName: s.thrower,
 			Voxels: s.voxels.footprint(s.startTick),
 		})
 		delete(col.pendingSmokes, id)
 	}
-	for id, s := range col.pendingInfernos {
+	for _, id := range sortedKeys(col.pendingInfernos) {
+		s := col.pendingInfernos[id]
 		col.infernos = append(col.infernos, SmokeEvent{
 			StartTick: s.startTick, EndTick: s.startTick + fireDuration,
-			X: s.x, Y: s.y, ThrowerName: s.thrower,
+			X: s.x, Y: s.y, Z: s.z, ThrowerName: s.thrower,
 			Weapon: s.weapon, Cells: s.cells,
 		})
 		delete(col.pendingInfernos, id)
@@ -1945,7 +1998,7 @@ func main() {
 			col.ranks[pl.SteamID64] = r
 		}
 		if r.Name == "" {
-			r.Name = pl.Name
+			r.Name = col.pName(pl)
 		}
 		if r.RankType == 0 {
 			r.RankType = pl.RankType()
@@ -2053,7 +2106,10 @@ func main() {
 		if ranks[i].RankType != ranks[j].RankType {
 			return ranks[i].RankType > ranks[j].RankType
 		}
-		return ranks[i].Rank > ranks[j].Rank
+		if ranks[i].Rank != ranks[j].Rank {
+			return ranks[i].Rank > ranks[j].Rank
+		}
+		return ranks[i].SteamID < ranks[j].SteamID // stable output for unranked demos
 	})
 
 	mapName, mode, server := readDemoMeta(*demoPath)

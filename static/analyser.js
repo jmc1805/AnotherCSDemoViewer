@@ -102,7 +102,7 @@ const Analyser = (() => {
     function init(options) {
         hooks = options || {};
         el = {
-            unit:    document.getElementById('q-unit'),
+            units:   document.getElementById('q-units'),
             sort:    document.getElementById('q-sort'),
             presets: document.getElementById('q-presets'),
             active:  document.getElementById('q-active'),
@@ -116,7 +116,10 @@ const Analyser = (() => {
             clear:   document.getElementById('btnClearQuery'),
             addAll:  document.getElementById('btnAddAll'),
             any:     document.getElementById('q-any'),
-            group:   document.getElementById('q-group'),
+            bdChips: document.getElementById('q-bd-chips'),
+            insight: document.getElementById('q-insight'),
+            activeBox: document.getElementById('q-activebox'),
+            activeN:   document.getElementById('q-active-n'),
             bd:      document.getElementById('q-breakdown'),
             heat:    document.getElementById('btnHeat'),
             clearOv: document.getElementById('btnClearOverlay'),
@@ -143,10 +146,9 @@ const Analyser = (() => {
         // match the page is now built around.
         if (fromUrl) spec = ScopeLogic.reconcile(fromUrl, scopeCtx);
         else spec = ScopeLogic.applyKind(spec, scopeCtx.kind, scopeCtx);
-        // With nothing asked yet the presets are the first move, and an open
-        // player picker pushes everything else below the fold. Only at boot -
-        // after that the picker stays however the user left it.
-        if (el.picker && !QueryLogic.conditionCount(spec)) el.picker.open = false;
+        // The picker ("Who") boots open: it is one of the tab's four steps,
+        // and the tab scrolls as a whole, so it does not cost the facet list
+        // its height.
 
         MomentRow.wire(el.list, { onOverlay: onOverlayClick });
         el.clear.addEventListener('click', () => {
@@ -162,9 +164,14 @@ const Analyser = (() => {
             setSpec(next);
         });
         el.any.addEventListener('click', () => { orMode = !orMode; renderControls(); renderFacets(); });
-        el.group.addEventListener('change', () => {
+        // Breakdown chips (Insight bar): one click splits the results by that
+        // dimension; clicking the active one turns the breakdown off. Same
+        // spec.group_by the select wrote, so ?q= is unchanged.
+        if (el.bdChips) el.bdChips.addEventListener('click', (e) => {
+            const b = e.target.closest('.bd-chip');
+            if (!b) return;
             const s2 = QueryLogic.clean(spec);
-            if (el.group.value) s2.group_by = el.group.value; else delete s2.group_by;
+            if (s2.group_by === b.dataset.key) delete s2.group_by; else s2.group_by = b.dataset.key;
             bdSort = null;
             setSpec(s2, true);
         });
@@ -176,7 +183,20 @@ const Analyser = (() => {
             el.heat.style.display = hooks.onHeat ? '' : 'none';
             el.heat.addEventListener('click', () => setHeat(!heatOn));
         }
-        el.unit.addEventListener('change', () => setSpec(Object.assign({}, spec, { unit: el.unit.value })));
+        // "What": a group button picks the group's first variant (Duels →
+        // Kills); a variant button picks that unit. A click on the group you
+        // are already in keeps the current variant.
+        el.units.addEventListener('click', (e) => {
+            const sub = e.target.closest('[data-unit]');
+            const grp = e.target.closest('[data-ugroup]');
+            let unit = null;
+            if (sub) unit = sub.dataset.unit;
+            else if (grp && grp.dataset.ugroup !== AnalyserFlowLogic.unitGroupOf(spec.unit)) {
+                const g = AnalyserFlowLogic.unitGroups(units).find(x => x.id === grp.dataset.ugroup);
+                if (g) unit = g.subs[0].unit;
+            }
+            if (unit && unit !== spec.unit) setSpec(Object.assign({}, spec, { unit: unit }), true);
+        });
         el.sort.addEventListener('change', () => setSpec(Object.assign({}, spec, { sort: el.sort.value })));
         el.more.addEventListener('click', () => { shown += PAGE; renderList(); });
         el.addAll.addEventListener('click', overlayAll);
@@ -211,8 +231,14 @@ const Analyser = (() => {
         el.agg.addEventListener('pointerover', onHistOver);
         window.addEventListener('pointerup', onHistUp);
         el.agg.addEventListener('click', e => {
-            if (e.target.closest('.q-hist-clear'))
+            if (e.target.closest('.q-hist-clear')) {
                 setSpec(QueryLogic.removeCondition(spec, 't_into_round'), true);
+                return;
+            }
+            const kind = e.target.closest('[data-kind]');
+            if (kind) { applyValue('kind', kind.dataset.kind, e.altKey); return; }
+            const rate = e.target.closest('[data-rate]');
+            if (rate) setSpec(cycleRate(rate.dataset.rate), true);
         });
         el.active.addEventListener('click', onActiveClick);
         el.presets.addEventListener('click', onPresetClick);
@@ -220,6 +246,9 @@ const Analyser = (() => {
         fetch('/analyser/fields').then(r => r.json()).then(d => {
             if (!d.ok) throw new Error('fields');
             fields = d.fields; presets = d.presets; corpus = d.corpus; units = d.units;
+            // Callouts read "B Site" in the summary and chips, like on the
+            // facet chips; the spec keeps the raw zone key.
+            if (fields.zone && typeof ZonesLogic !== 'undefined') fields.zone.valueLabel = ZonesLogic.label;
             breakdownDims = d.breakdowns || [];
             buildStatics();
             // Must run before the first query: the summary, the condition
@@ -233,8 +262,6 @@ const Analyser = (() => {
     }
 
     function buildStatics() {
-        el.unit.innerHTML = units.map(u =>
-            `<option value="${esc(u)}">${esc(QueryLogic.unitLabel(u))}</option>`).join('');
         // A handful of questions up front, the rest behind one chip - the
         // full list was a wall of buttons before anything else on the tab.
         const btn = p => `<button type="button" class="q-preset" data-id="${esc(p.id)}">${esc(p.name)}</button>`;
@@ -244,8 +271,6 @@ const Analyser = (() => {
                 ? `<span class="q-presets-extra">${split.rest.map(btn).join('')}</span>`
                   + `<button type="button" class="q-preset-more" data-n="${split.rest.length}">+ ${split.rest.length} more</button>`
                 : '');
-        el.group.innerHTML = '<option value="">nothing</option>' + breakdownDims.map(b =>
-            `<option value="${esc(b.key)}">${esc(b.label)}</option>`).join('');
         // Corpus size is worth stating up front - it's the denominator behind
         // every number on the page.
         const n = (corpus.matches || []).length;
@@ -282,7 +307,9 @@ const Analyser = (() => {
      * aggregates and (when group_by is set) the breakdown table.
      * @returns {Promise<void>} failures render inline, never throw to the page.
      */
+    let runSeq = 0;   // only the newest query's answer is drawn
     function run() {
+        const seq = ++runSeq;
         const q = QueryLogic.toQueryString(spec);
         el.list.classList.add('q-busy');
         fetch('/analyser/query?q=' + (q || encodeURIComponent(JSON.stringify(QueryLogic.clean(spec))))
@@ -294,6 +321,7 @@ const Analyser = (() => {
               + '&facets=all')
             .then(r => r.json())
             .then(d => {
+                if (seq !== runSeq) return;
                 el.list.classList.remove('q-busy');
                 if (!d.ok) { el.status.textContent = d.error || 'Query failed.'; return; }
                 last = d;
@@ -307,9 +335,10 @@ const Analyser = (() => {
                 renderPicker();
                 renderList();
                 syncHeat();
-                if (hooks.onResults) hooks.onResults({ total: d.total, rows: d.rows, heatOn: heatOn });
+                emitResults();
             })
             .catch(() => {
+                if (seq !== runSeq) return;
                 el.list.classList.remove('q-busy');
                 el.status.textContent = 'Query failed.';
             });
@@ -318,17 +347,53 @@ const Analyser = (() => {
     // ── controls ──────────────────────────────────────────────────────────────
 
     function renderControls() {
-        el.unit.value = spec.unit;
         el.sort.value = spec.sort;
-        el.group.value = spec.group_by || '';
         emitScope();
         el.summary.textContent = QueryLogic.describe(spec, fields);
         const n = QueryLogic.conditionCount(spec);
-        el.clear.style.display = n ? '' : 'none';
+        if (el.activeBox) el.activeBox.hidden = !n;
+        if (el.activeN) el.activeN.textContent = n;
         if (el.findTab) el.findTab.classList.toggle('q-landing', !n);
         el.any.classList.toggle('on', orMode);
+        renderUnits();
+        renderBreakdownChips();
         renderPicker();
         renderActive();
+    }
+
+    /** Tell the host (multi.js's flow strip) what the last query found and
+     *  which insight is active. */
+    function emitResults() {
+        if (!hooks.onResults || !last) return;
+        const dim = breakdownDims.find(b => b.key === spec.group_by);
+        const label = dim ? (AnalyserFlowLogic.insightDims([dim])[0] || dim).label : '';
+        hooks.onResults({ total: last.total, rows: last.rows, heatOn: heatOn, groupByLabel: label });
+    }
+
+    /** "What": one button per kind of moment, and the current kind's
+     *  variants as a switch under it (AnalyserFlowLogic.unitGroups). */
+    function renderUnits() {
+        if (!el.units || !units.length) return;
+        const groups = AnalyserFlowLogic.unitGroups(units);
+        const cur = AnalyserFlowLogic.unitGroupOf(spec.unit);
+        const g = groups.find(x => x.id === cur);
+        const label = id => { const x = groups.find(y => y.id === id); return x ? x.label : id; };
+        el.units.innerHTML = `<div class="q-ugroups">${groups.map(x =>
+            `<button type="button" class="q-ugroup${x.id === cur ? ' on' : ''}" data-ugroup="${esc(x.id)}"
+                title="${esc(x.subs.map(s => QueryLogic.unitLabel(s.unit)).join(' · '))}">${esc(label(x.id))}</button>`).join('')}</div>`
+            + (g && g.subs.length > 1
+                ? `<div class="q-usubs" role="group" aria-label="${esc(g.label)}">${g.subs.map(s =>
+                    `<button type="button" class="q-usub${s.unit === spec.unit ? ' on' : ''}" data-unit="${esc(s.unit)}">${esc(s.label)}</button>`).join('')}</div>`
+                : '');
+    }
+
+    /** The Insight bar's "Break down by" chips. */
+    function renderBreakdownChips() {
+        if (!el.bdChips) return;
+        el.bdChips.innerHTML = AnalyserFlowLogic.insightDims(breakdownDims, spec.group_by).map(d =>
+            `<button type="button" class="bd-chip${d.key === spec.group_by ? ' on' : ''}" data-key="${esc(d.key)}"
+                title="${d.key === spec.group_by ? 'Click to turn the breakdown off' : 'Split the results by ' + esc(d.label.toLowerCase())}"
+                >${esc(d.label)}</button>`).join('');
     }
 
     /** The current conditions as chips - the only way to see at a glance what
@@ -352,7 +417,11 @@ const Analyser = (() => {
                 ).join('<span class="q-or">or</span>');
                 return `<span class="${cls} grp" data-i="${i}">${head}<span class="q-grp-kind">${neg ? 'none of' : 'any of'}</span>${alts}${tail}</span>`;
             }
-            return `<span class="${cls}" data-i="${i}">${head}${esc(QueryLogic.describeNode(n, fields))}${tail}</span>`;
+            // A Numbers chip's condition reads as the chip did, not as
+            // "Man advantage < 0".
+            const num = AnalyserFlowLogic.NUMBERS.find(c => c.id === AnalyserFlowLogic.numbersActive(n));
+            const text = num ? 'Numbers: ' + num.label : QueryLogic.describeNode(n, fields);
+            return `<span class="${cls}" data-i="${i}">${head}${esc(text)}${tail}</span>`;
         }).join('');
     }
 
@@ -421,7 +490,7 @@ const Analyser = (() => {
         });
     }
 
-    /** Maps in the corpus with their match counts - the scope bar's picker. */
+    /** Maps in the corpus with their match counts - the Matches tab's map picker. */
     function mapOptions() {
         const counts = {};
         (corpus.matches || []).forEach(m => {
@@ -431,7 +500,7 @@ const Analyser = (() => {
     }
 
     /**
-     * How many matches each scope kind would cover, for the scope bar labels.
+     * How many matches each scope kind would cover, for the Matches tab's scope labels.
      * @returns {{match: number, set: number, map: number, all: number}}
      */
     function scopeCounts() {
@@ -460,11 +529,11 @@ const Analyser = (() => {
         by_player: 'player', by_weapon: 'weapon', by_weapon_class: 'weapon_class',
         by_side: 'side', by_situation: 'situation', by_phase: 'round_phase',
         by_site: 'bomb_site', by_zone: 'zone', by_buy: 'buy_self', by_map: null, by_match: null,
-        by_kind: null,
+        by_kind: 'kind',
         // The teamplay pair dimensions. Both are multi-valued: one moment can
         // involve two teammates and belongs under each of them, so their counts
         // deliberately sum past the result count and the UI says so.
-        by_mate: 'with_player', by_opp: 'vs_player', by_team: null,
+        by_mate: 'with_player', by_opp: 'vs_player', by_team: 'team',
     };
 
     /** A list field takes `has`/`nhas` and APPENDS, so its clicks route to
@@ -513,12 +582,12 @@ const Analyser = (() => {
      * The radar, `MULTI_MATCHES` and the round rail are all server-provided per
      * map, so a map change is a page change - scoping the question to de_dust2
      * while the canvas keeps drawing de_mirage is exactly the contradiction the
-     * scope bar exists to prevent. This module still knows nothing about
+     * Matches tab exists to prevent. This module still knows nothing about
      * canvases or URLs: it asks, the host navigates (multi.js), and a host
      * without a radar just returns falsy and keeps the in-place behaviour.
      *
      * `keepAll` preserves an all-maps scope while repointing the radar - the
-     * scope bar's map picker on the general entry.
+     * Matches tab's map picker on the general entry.
      */
     function requestMap(map, keepAll) {
         if (!hooks.onMapChange || !map || QueryLogic.same(map, scopeCtx.map)) return false;
@@ -550,6 +619,8 @@ const Analyser = (() => {
     // they belong in the same panel.
     const FLAGS = ['opening', 'trade', 'hs', 'through_smoke', 'wallbang', 'noscope',
                    'attacker_blind', 'bomb_planted', 'won_round', 'flash_assist'];
+    // (No died_here flag: on zone visits the Outcome group - Got a kill ·
+    // Died · Both · Neither - asks it instead.)
 
     // ── player picker ─────────────────────────────────────────────────────────
     // The facet list can only offer players who already appear in the current
@@ -585,7 +656,8 @@ const Analyser = (() => {
      * ScopeLogic.filesInScope, which is bounded by MULTI_MATCHES - the matches
      * on THIS PAGE'S map. On `scope=all` that would offer the ten players of
      * whichever match happens to be latching the radar while the query ran
-     * across the whole corpus. Mirrors query.py's _scope_ok so the picker's
+     * across the whole corpus. Mirrors the server's scopeOk
+     * (internal/analysis/query) so the picker's
      * population and the query's population are the same set.
      */
     function pickerMatches() {
@@ -775,10 +847,14 @@ const Analyser = (() => {
                 title="${tip}">${esc(fields[k].label)}</button>`;
         }).join('');
 
-        const covered = pickerCoversAll();
-        const groups = Object.keys(f)
-            .filter(key => !(covered && Object.values(PICKER_FACET).indexOf(key) >= 0))
-            .map(key => {
+        // Which groups, in which order: AnalyserFlowLogic.facetPlan. It hides
+        // the groups another part of the page asks better (map/match → the
+        // Matches tab, bomb site → Zone, man count → Numbers, with/against →
+        // the picker) and orders the rest.
+        const plan = AnalyserFlowLogic.facetPlan(Object.keys(f), spec.unit,
+            { pickerCoversAll: pickerCoversAll() });
+        const groups = plan.map(key => {
+            if (key === 'numbers') return renderNumbers(f.by_situation);
             const field = FACET_FIELD[key];
             const g = f[key];
             const scoped = SCOPE_FACET[key];
@@ -794,10 +870,14 @@ const Analyser = (() => {
                 const tip = scoped
                     ? (scoped === 'match' ? 'Click to analyse only this match'
                                           : 'Click to analyse only this map')
-                    : (field ? 'Click to filter · Alt-click to exclude' : 'Breakdown only');
-                // The chip shows the readable form of a map ("Dust 2"); the
-                // value it filters on stays the raw key the engine indexes by.
-                const shown = key === 'by_map' ? MapsLogic.label(v.value) : v.value;
+                    : (field ? 'Click to filter · click more values to add them (any of) · Alt-click to exclude'
+                             : 'Breakdown only');
+                // The chip shows the readable form of a map ("Dust 2") or a
+                // callout ("B Site"); the value it filters on stays the raw
+                // key the engine indexes by.
+                const shown = key === 'by_map' ? MapsLogic.label(v.value)
+                    : key === 'by_zone' && typeof ZonesLogic !== 'undefined' ? ZonesLogic.label(v.value)
+                    : v.value;
                 return `<button type="button" class="${cls}" data-facet="${esc(key)}" data-value="${esc(v.value)}"
                     ${clickable ? '' : 'disabled'} title="${tip}"
                     ><span class="q-facet-v">${esc(shown)}</span><span class="q-facet-n">${v.n}</span></button>`;
@@ -824,9 +904,63 @@ const Analyser = (() => {
                 ${note}<div class="q-group-body">${rows}${more}</div></div>`;
         }).join('');
 
+        // Nothing matched, so there is nothing to refine. Filters persist
+        // across a change of "What", and one that a kind never carries (Numbers
+        // on utility, say) empties the result - say so rather than show a
+        // blank step.
+        if (last && !last.total && QueryLogic.conditionCount(spec)) {
+            el.facets.innerHTML = `<div class="q-facets-empty">Nothing matches. A filter above may not apply to
+                ${esc(QueryLogic.unitLabel(spec.unit))} - remove it with its ×, or Clear all.</div>`;
+            return;
+        }
         el.facets.innerHTML = (flags
             ? `<div class="q-group"><div class="q-group-title">Flags</div>
-             <div class="q-group-body">${flags}</div></div>` : '') + groups;
+             <div class="q-group-body">${flags}</div></div>` : '')
+            + (spec.unit === 'position' ? renderOutcome() : '') + groups;
+    }
+
+    /**
+     * "Outcome" on zone visits - Got a kill · Died · Both · Neither. Counts
+     * for the first two are the k of their rates (exact under any filter);
+     * Both and Neither have no facet behind them, so they carry none, and
+     * while a chip is active only its own count stays honest.
+     */
+    function renderOutcome() {
+        const rates = ((last && last.aggregates) || {}).rates || [];
+        const k = key => { const r = rates.find(x => x.key === key); return r ? r.k : null; };
+        const counts = { kill: k('kills_here'), died: k('died_here') };
+        const active = AnalyserFlowLogic.outcomeActive(QueryLogic.clean(spec).where);
+        const chips = AnalyserFlowLogic.OUTCOMES.map(o => {
+            const on = o.id === active;
+            const c = counts[o.id];
+            const n = (active && !on) || c == null ? '' : `<span class="q-facet-n">${FmtLogic.num(c)}</span>`;
+            return `<button type="button" class="q-facet q-num${on ? ' on' : ''}" data-outcome="${o.id}"
+                title="${esc(o.title)}${on ? ' · click to clear' : ''}"
+                ><span class="q-facet-v">${esc(o.label)}</span>${n}</button>`;
+        }).join('');
+        return `<div class="q-group"><div class="q-group-title" title="How the stay in the zone ended">Outcome</div>
+            <div class="q-group-body">${chips}</div></div>`;
+    }
+
+    /**
+     * "Numbers" - Ahead / Even / Behind - in place of the 25-chip Man count
+     * group. One `man_adv` condition per chip; the counts are summed from the
+     * by_situation facet. While a chip is active the other two have no honest
+     * count (the facet was computed under that condition), so only the active
+     * one carries a number.
+     */
+    function renderNumbers(g) {
+        const counts = AnalyserFlowLogic.numbersFacet(g ? g.values : []);
+        const active = AnalyserFlowLogic.numbersActive(QueryLogic.get(spec, 'man_adv'));
+        const chips = AnalyserFlowLogic.NUMBERS.map(c => {
+            const on = c.id === active;
+            const n = active && !on ? '' : `<span class="q-facet-n">${FmtLogic.num(counts[c.id])}</span>`;
+            return `<button type="button" class="q-facet q-num${on ? ' on' : ''}" data-num="${c.id}"
+                title="${esc(c.title)} just before the moment${on ? ' · click to clear' : ''}"
+                ><span class="q-facet-v">${esc(c.label)}</span>${n}</button>`;
+        }).join('');
+        return `<div class="q-group"><div class="q-group-title" title="Players alive on each side just before the moment, from the subject's side">Numbers</div>
+            <div class="q-group-body">${chips}</div></div>`;
     }
 
     /** Is this map/match facet value what the page is currently scoped to? */
@@ -845,6 +979,25 @@ const Analyser = (() => {
             const k = moreBtn.dataset.facetMore;
             if (!expandedFacets.delete(k)) expandedFacets.add(k);
             renderFacets();
+            return;
+        }
+        const num = e.target.closest('[data-num]');
+        if (num) {
+            const c = AnalyserFlowLogic.NUMBERS.find(x => x.id === num.dataset.num);
+            const active = AnalyserFlowLogic.numbersActive(QueryLogic.get(spec, 'man_adv'));
+            setSpec(c && c.id !== active
+                ? QueryLogic.setCondition(spec, 'man_adv', c.op, c.v)
+                : QueryLogic.removeCondition(spec, 'man_adv'), true);
+            return;
+        }
+        const outcome = e.target.closest('[data-outcome]');
+        if (outcome) {
+            // Replace whatever outcome conditions stand; the active chip clears.
+            const active = AnalyserFlowLogic.outcomeActive(QueryLogic.clean(spec).where);
+            let next = QueryLogic.removeCondition(QueryLogic.removeCondition(spec, 'kills_here'), 'died_here');
+            const o = AnalyserFlowLogic.OUTCOMES.find(x => x.id === outcome.dataset.outcome);
+            if (o && o.id !== active) o.conds.forEach(c => { next = QueryLogic.setCondition(next, c.f, c.op, c.v); });
+            setSpec(next, true);
             return;
         }
         const flag = e.target.closest('.q-flag');
@@ -905,7 +1058,7 @@ const Analyser = (() => {
         const nRounds = AnalyserFlowLogic.roundCount(d.rows,
             scopeCtx.map ? MapsLogic.canonical(scopeCtx.map) : '');
         el.addAll.style.display = nRounds ? '' : 'none';
-        el.addAll.textContent = `+ Overlay ${nRounds} round${nRounds === 1 ? '' : 's'}`;
+        el.addAll.textContent = `▶ Replay ${nRounds} round${nRounds === 1 ? '' : 's'} on the map`;
         // The rows are a page of the result, and the overlay can only take the
         // rounds those rows name. Say so on the button, not only on the card
         // over an empty map - the button is also used once the map is full.
@@ -916,6 +1069,53 @@ const Analyser = (() => {
         if (d.truncated) el.addAll.textContent += ` · first ${FmtLogic.num(d.rows.length)} results`;
         if (el.jump) el.jump.textContent = d.total ? `→ ${FmtLogic.num(d.total)} results below` : '';
         if (el.clearOv) el.clearOv.style.display = hooks.onClearRounds ? '' : 'none';
+    }
+
+    // What a stat-strip tile calls each moment kind - "40 he" reads as a typo.
+    const KIND_PLURAL = {
+        kill: 'kills', death: 'deaths', clutch: 'clutches', multikill: 'multi-kills',
+        smoke: 'smokes', molotov: 'molotovs', flash: 'flashes', he: 'HE grenades',
+        round: 'rounds', trade: 'trades', support: 'flash supports',
+        execute: 'executes', crossfire: 'crossfires', zone_visit: 'zone visits',
+    };
+
+    // Rates whose key is a count rather than a bool: "did it" is >= 1, so
+    // the flag cycle's `is true/false` would read 0 as absent-ish.
+    const COUNT_RATES = { enemies_flashed: 1, friends_flashed: 1, enabled_kills: 1, damage: 1,
+                          kills_here: 1, enemies_facing: 1, enemies_gave_up: 1 };
+
+    // "Duels won %" has no field: kills are the won duels, deaths the lost
+    // ones, so its click cycle walks the Duels variants instead - only the
+    // won (Kills) · only the lost (Deaths) · both again.
+    const DUEL_RATE = 'won_duel';
+    const DUEL_NEXT = { duel: 'kill', kill: 'death', death: 'duel' };
+
+    /**
+     * A click on a rate row filters to the moments it counts, then to the
+     * ones it doesn't, then clears - the same cycle as a Flags chip.
+     * @param {string} key the rate key, which is also its field name
+     * @returns {object} the next spec
+     */
+    function cycleRate(key) {
+        if (key === DUEL_RATE) return Object.assign({}, spec, { unit: DUEL_NEXT[spec.unit] || 'duel' });
+        const cur = QueryLogic.get(spec, key);
+        if (COUNT_RATES[key]) {
+            if (!cur) return QueryLogic.setCondition(spec, key, 'gte', 1);
+            if (cur.op === 'gte') return QueryLogic.setCondition(spec, key, 'eq', 0);
+            return QueryLogic.removeCondition(spec, key);
+        }
+        if (!cur) return QueryLogic.setCondition(spec, key, 'is', true);
+        if (cur.v !== false) return QueryLogic.setCondition(spec, key, 'is', false);
+        return QueryLogic.removeCondition(spec, key);
+    }
+
+    /** '' / ' on' / ' neg' for a rate row, from the condition on its field. */
+    function rateState(key) {
+        if (key === DUEL_RATE) return spec.unit === 'kill' ? ' on' : spec.unit === 'death' ? ' neg' : '';
+        const cur = QueryLogic.get(spec, key);
+        if (!cur) return '';
+        if (COUNT_RATES[key]) return cur.op === 'gte' ? ' on' : ' neg';
+        return cur.v === false ? ' neg' : ' on';
     }
 
     /**
@@ -941,13 +1141,36 @@ const Analyser = (() => {
             tile(FmtLogic.num(a.n_players), a.n_players === 1 ? 'player' : 'players'),
         ].join('');
 
+        // How many of each kind - "120 smokes · 80 flashes" on a utility
+        // query, kills vs deaths on a duel one. Skipped when the unit IS the
+        // one kind, where it would just repeat the moments tile. Each tile
+        // filters to its kind, like the Moment type facet.
+        const kinds = a.kinds || [];
+        const kindTiles = (kinds.length === 1 && kinds[0].value === spec.unit) ? '' : kinds.map(k => {
+            const on = QueryLogic.isFacetActive(spec, 'kind', k.value) ? ' on'
+                     : QueryLogic.isFacetNegated(spec, 'kind', k.value) ? ' neg' : '';
+            return `<button type="button" class="q-stat q-stat-btn${on}" data-kind="${esc(k.value)}"
+                title="Click to show only these · Alt-click to exclude">`
+                + `<span class="q-stat-v">${esc(FmtLogic.num(k.n))}</span>`
+                + `<span class="q-stat-l">${esc(KIND_PLURAL[k.value] || k.value)}</span></button>`;
+        }).join('');
+
         const rates = (a.rates || []).map(r => {
             const lo = r.ci ? r.ci[0] * 100 : r.p * 100;
             const hi = r.ci ? r.ci[1] * 100 : r.p * 100;
             // Fewer than 5 observations is not a percentage, it's an anecdote.
             const thin = r.n < 5;
-            return `<div class="q-rate${thin ? ' thin' : ''}">
-                <span class="q-rate-l">${esc(r.label)}</span>
+            const duel = r.key === DUEL_RATE;
+            const clickable = duel || !!fields[r.key];
+            const tip = duel ? 'Click: only the duels won (Kills) · again: only the lost (Deaths) · again: both'
+                             : 'Click: only these · again: only the rest · again: clear';
+            // With nobody singled out every duel is one player's win and the
+            // other's loss, so the bar sits at ~50% by construction - say so.
+            const hollow = duel && !AnalyserFlowLogic.duelRateMeaningful(QueryLogic.clean(spec));
+            return `<div class="q-rate${thin ? ' thin' : ''}${hollow ? ' hollow' : ''}${clickable ? ' q-rate-btn' + rateState(r.key) : ''}"
+                ${clickable ? `data-rate="${esc(r.key)}" title="${tip}"` : ''}>
+                <span class="q-rate-l">${esc(r.label)}${hollow
+                    ? '<span class="q-rate-note">every duel counts once each way - pick a player, team or side, or break down by player</span>' : ''}</span>
                 <span class="q-rate-bar"><i class="ci" style="left:${lo}%;width:${Math.max(hi - lo, 0.6)}%"></i><i class="pt" style="left:${r.p * 100}%"></i></span>
                 <span class="q-rate-v">${thin ? '-' : (r.p * 100).toFixed(0) + '%'}</span>
                 <span class="q-rate-n">${r.k}/${r.n}${thin ? ' · too few' : ''}</span>
@@ -960,7 +1183,7 @@ const Analyser = (() => {
             tile(m.mean, m.label, '', `${m.label} - mean over ${m.n}, sd ${m.sd}`)
         ).join('');
 
-        el.agg.innerHTML = `<div class="q-stats">${pills}${means}</div>
+        el.agg.innerHTML = `<div class="q-stats">${pills}${kindTiles}${means}</div>
             <div class="q-rates">${rates}</div>` + histogram(a.time_hist);
     }
 
@@ -1216,7 +1439,7 @@ const Analyser = (() => {
         if (heatOn) run();
         else {
             syncHeat();
-            if (hooks.onResults && last) hooks.onResults({ total: last.total, rows: last.rows, heatOn: false });
+            emitResults();
         }
     }
 
@@ -1268,7 +1491,7 @@ const Analyser = (() => {
             // one round are two places to jump to.
             if (typeof r.tick === 'number') {
                 pick.moments.push({ tick: r.tick, kind: r.kind,
-                    // "mss · Kill (USP-S) vs Bad Muttley" - the same
+                    // "PlayerOne · Kill (USP-S) vs PlayerTwo" - the same
                     // pieces the result row itself reads.
                     label: [r.player, (r.label || r.kind) + (r.other ? ' vs ' + r.other : '')]
                         .filter(Boolean).join(' · ') });

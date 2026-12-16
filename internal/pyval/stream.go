@@ -14,10 +14,10 @@ import (
 // with a fraction or exponent becomes a float printed by repr).
 //
 // It streams token by token, so a 29 MB match document is re-encoded in
-// constant memory instead of being materialised as a tree. Used where the Go
-// server writes a document the Python server also writes - the processed
-// match JSON and its slim cache - so both produce the same bytes (Phase 4:
-// the dashboard's size column is computed from the stored file).
+// constant memory instead of being materialised as a tree. The processed
+// match JSON and its slim cache are written through it, so their bytes
+// (and the dashboard's size column, read from the stored file) do not
+// depend on how the parser formatted its output.
 //
 // dec must have UseNumber set.
 func Reencode(dec *json.Decoder, w *bufio.Writer) error {
@@ -131,7 +131,7 @@ func ReencodeObject(dec *json.Decoder, w *bufio.Writer, drop map[string]bool,
 		writeStringTo(w, key)
 		w.WriteString(": ")
 		if fn, ok := replace[key]; ok {
-			v, err := decodeValue(dec, false)
+			v, err := decodeValue(dec, false, 0)
 			if err != nil {
 				return err
 			}

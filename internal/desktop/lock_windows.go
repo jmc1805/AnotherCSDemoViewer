@@ -6,15 +6,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// AcquireInstanceLock is acquire_instance_lock(): an open file with an
+// AcquireInstanceLock returns an open file with an
 // exclusive OS lock held on its first byte, or (nil, nil) when another process
 // holds it. The OS drops the lock when its holder dies, so a crash never
 // leaves a stale lock behind - which is the whole reason this is a file lock
 // and not a PID file.
 //
-// desktop.py uses msvcrt.locking(LK_NBLCK); this is the same thing one layer
-// down - LockFileEx with LOCKFILE_FAIL_IMMEDIATELY, which is what the CRT
-// calls. Closing the handle releases it, as in Python.
+// The lock is LockFileEx with LOCKFILE_FAIL_IMMEDIATELY (non-blocking).
+// Closing the handle releases it.
 func AcquireInstanceLock(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {

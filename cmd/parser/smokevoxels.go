@@ -2,8 +2,8 @@ package main
 
 // smokevoxels.go - decodes the voxel stream CS2 networks on every smoke
 // grenade projectile (CSmokeGrenadeProjectile.m_VoxelFrameData) into the 2D
-// footprint the viewer draws. Reverse-engineered 2026-09-18 from this repo's
-// corpus; nothing public documents it. What was established:
+// footprint the viewer draws. Reverse-engineered from real demos; nothing
+// public documents it. What was established:
 //
 //   - The vector is an APPEND-ONLY LOG. Each network update (m_nVoxelUpdate,
 //     roughly every 7 ticks) appends blocks; earlier bytes never change (201
@@ -235,7 +235,7 @@ const fizzleWindow = 64
 
 // fizzleTracker pairs molotov/incendiary projectile destroys with inferno
 // starts; a destroy nothing ignited within fizzleWindow is a fizzle. Measured
-// on the corpus 2026-09-18: a molotov destroyed inside an active smoke fires
+// on real demos: a molotov destroyed inside an active smoke fires
 // no InfernoStart at all (1-6 per match), so there is no event to hang it on
 // but the projectile's own destruction. Either event may come first.
 type fizzleTracker struct {

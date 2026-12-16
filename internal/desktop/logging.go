@@ -9,9 +9,8 @@ import (
 	"sync"
 )
 
-// The size and backup count desktop.py's RotatingFileHandler uses. Keeping
-// both means an upgrade from the Python build finds the same files with the
-// same names and the same ceiling on what the log costs on disk.
+// Log rotation: app.log rolls at logMaxBytes and logBackups old files are
+// kept, which caps what the log costs on disk.
 const (
 	logMaxBytes   = 2_000_000
 	logBackups    = 3
@@ -19,12 +18,12 @@ const (
 	logPermission = 0o644
 )
 
-// rotatingWriter is logging.handlers.RotatingFileHandler's rotation, and
-// nothing else: append until the file would pass logMaxBytes, then shift
+// rotatingWriter is size-based log rotation and nothing else: append until
+// the file would pass logMaxBytes, then shift
 // app.log -> app.log.1 -> ... -> app.log.<logBackups> and start again.
 //
-// A record is never split across two files (Python's handler rolls before
-// writing, not mid-record), so a line that is on its own longer than the limit
+// A record is never split across two files (it rolls before writing, not
+// mid-record), so a line that is on its own longer than the limit
 // simply makes one oversized file rather than being cut in half.
 type rotatingWriter struct {
 	mu   sync.Mutex
@@ -106,7 +105,7 @@ func (w *rotatingWriter) Close() error {
 	return err
 }
 
-// SetupLogging is setup_logging(): everything the app says goes to
+// SetupLogging sends everything the app says to
 // <logsDir>/app.log, and also to stderr when there is one (a terminal run
 // shows it live; a -H windowsgui build has no stderr and gets the file alone).
 //

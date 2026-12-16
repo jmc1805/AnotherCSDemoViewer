@@ -1,10 +1,8 @@
 // filedialog_windows.go - the native Open File / Select Folder dialogs behind
-// settings.html's "Browse…" buttons, i.e. desktop.py's DesktopApi._pick.
+// settings.html's "Browse…" buttons.
 //
-// WHY THIS IS HAND-ROLLED RATHER THAN A LIBRARY. GO_MIGRATION.md's Spike A
-// recommended github.com/harryjph/go-common-file-dialog. Verified on a real
-// Windows machine during Phase 7, neither half of that recommendation works as
-// written:
+// WHY THIS IS HAND-ROLLED RATHER THAN A LIBRARY. Neither available wrapper
+// works (verified on a real Windows machine):
 //
 //   - harryjph/go-common-file-dialog cannot be required at all: its go.mod
 //     still declares the upstream path (github.com/harry1453/...), so `go get
@@ -63,8 +61,7 @@ const (
 	sigdnFileSysPath = 0x80058000
 
 	// HRESULT_FROM_WIN32(ERROR_CANCELLED) - the user closed the dialog. Not an
-	// error: desktop.py's picker returns None for it and the page leaves the
-	// field alone.
+	// error: the picker returns no path and the page leaves the field alone.
 	hrCancelled = 0x800704C7
 )
 
@@ -98,7 +95,7 @@ func (o *comObject) call(slot int, args ...uintptr) uintptr {
 // filterSpec is COMDLG_FILTERSPEC.
 type filterSpec struct{ name, spec *uint16 }
 
-// exeFilters matches desktop.py's pick_file file_types on Windows.
+// exeFilters are the Open File dialog's file-type filters.
 var exeFilters = [][2]string{{"Programs (*.exe)", "*.exe"}, {"All files (*.*)", "*.*"}}
 
 // showOpenDialog runs one IFileOpenDialog. `start` is where it opens (the

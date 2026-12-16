@@ -1,13 +1,12 @@
 //go:build !windows
 
-// Package procutil is the Go destination for procutil.py, per
-// GO_MIGRATION.md's Phase 1.
+// Package procutil holds the process attributes for launching helper
+// subprocesses without a console window.
 package procutil
 
 import "syscall"
 
-// SysProcAttr matches procutil.py's NO_WINDOW off Windows: no flags at
-// all, since CREATE_NO_WINDOW is a Windows-only concept.
+// SysProcAttr is nil off Windows: there is no console window to suppress.
 func SysProcAttr() *syscall.SysProcAttr {
 	return nil
 }

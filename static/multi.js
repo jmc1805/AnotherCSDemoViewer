@@ -100,9 +100,8 @@ const PLAYER_TRAIL_TICKS   = Match2DLogic.PLAYER_TRAIL_TICKS;   // ~1.5s - same 
 
 // Audibility: the replayer's model (static/sound.logic.js) - radii
 // transcribed from CS2's own soundevent files, covering movement, gunfire,
-// detonations, molotov ignition and the bomb. This page used to carry its own
-// footsteps-only copy at 800-900u under a tooltip naming sounds it never drew.
-// Speed is smoothed over a trailing window (see smoothedSpeed) because raw
+// detonations, molotov ignition and the bomb - the same model as the
+// replayer, not a copy of its own. Speed is smoothed over a trailing window (see smoothedSpeed) because raw
 // per-tick velocity is noisy enough to make the ring twitch.
 const FOOTSTEP_SMOOTH_SAMPLES = 32;   // trailing samples to average (~1s at this track's sample spacing)
 
@@ -112,13 +111,19 @@ const ROUND_PALETTE = [
     '#ff7ac6', '#a3e635', '#fb923c', '#818cf8', '#f43f5e', '#2dd4bf',
 ];
 
-// ─── Fixed team identity (ported verbatim from templates/match.html) ───────
+// ─── Fixed team identity (same rules as templates/match.html) ──────────────
 // Team 1 = first-half-CT roster, Team 2 = first-half-T roster - stays fixed
 // across the halftime side swap, unlike the literal per-round `winner` side.
 const REGULATION_HALF   = Match2DLogic.REGULATION_HALF;
 const REGULATION_ROUNDS = Match2DLogic.REGULATION_ROUNDS;
 const OT_HALF_LEN       = Match2DLogic.OT_HALF_LEN;
-const isSwappedAtRound  = Match2DLogic.isSwappedAtRoundSimple;
+// Each loaded match has its own halftime: 8 rounds for Wingman, else 12.
+function halfOf(M) {
+    if (!M || !M.master) return REGULATION_HALF;
+    if (M.half == null) M.half = Match2DLogic.halfFor(M.master);
+    return M.half;
+}
+const isSwappedAtRound  = (rNum, M) => Match2DLogic.isSwappedAtRoundSimple(rNum, halfOf(M));
 // Which roster team (1|2) occupies `side` ('ct'|'t') in round `rNum`.
 /**
  * Fixed team identity for a side in a round, across the halftime swap.
@@ -126,8 +131,8 @@ const isSwappedAtRound  = Match2DLogic.isSwappedAtRoundSimple;
  * @param {string} side  'ct' | 't'
  * @returns {1|2} 1 = first-half CT, 2 = first-half T
  */
-function teamIdForSide(rNum, side) {
-    const swapped = isSwappedAtRound(rNum);
+function teamIdForSide(rNum, side, M) {
+    const swapped = isSwappedAtRound(rNum, M);
     if (side === 'ct') return swapped ? 2 : 1;
     return swapped ? 1 : 2;
 }
@@ -184,8 +189,8 @@ const ROUND_FILTER_DEFS = [
     { key: 'ct2', label: 'won as CT', team: 2, side: 'ct' },
     { key: 't2',  label: 'won as T',  team: 2, side: 't'  },
 ];
-function roundMatchesDef(r, def) {
-    return (r.winner || '').toLowerCase() === def.side && teamIdForSide(r.round_num, def.side) === def.team;
+function roundMatchesDef(r, def, M) {
+    return (r.winner || '').toLowerCase() === def.side && teamIdForSide(r.round_num, def.side, M) === def.team;
 }
 
 // Selections
@@ -193,9 +198,9 @@ let selectedRounds  = [];         // ordered [{m: matchIdx, rn: round_num}]
 let selectedPlayers = new Set();  // player names
 // Names spotlighted by hand (◎), in every round - dims everyone else. The
 // ONLY emphasis on the map: overlaying search results highlights nobody (see
-// addQueryRounds). A search used to spotlight its subjects automatically,
-// which dimmed the other half of the duel it had found, showed nowhere in the
-// Map players tab and could not be undone from ◎.
+// addQueryRounds). A search does not spotlight its subjects: that would dim
+// the other half of the duel it had found, show nowhere in the Map players
+// tab and could not be undone from ◎.
 let focusedPlayers  = new Set();
 let includeFreeze   = false;
 let showFootsteps   = false;   // pulse a ring on players moving loud enough to be heard
@@ -265,9 +270,24 @@ let nameMode        = 'auto';
 // in, the players it names (the killer and the killed, …:
 // AnalyserFlowLogic.momentNames) and its clip window in absolute ticks
 // (nameWindow). Read with namedAt at the playhead. Only NAMES follow from
-// it, only under Auto: no ring, no dimming (see DESIGN.md, "A search
-// highlights nobody"). Pruned with roundMoments when a round leaves.
+// it, only under Auto: no ring, no dimming - a search highlights nobody.
+// Pruned with roundMoments when a round leaves.
 const roundNames    = new Map();
+
+// Callout zones - the map's own named regions ("B Site", "Top of Mid"),
+// fetched from /map-zones once the map is known (static/zones.logic.js).
+// Empty for a map whose zones were never extracted; every zone feature then
+// stays off rather than printing "unknown" everywhere.
+let mapZones   = [];
+let zoneRects  = null;            // [{zone, r, text}] largest first, built lazily per map
+const ZONE_PREFS_KEY = 'cs2viewer.multiZones';
+let zoneLabels   = true;          // " · B Site" after a player's name
+let zoneOutlines = false;         // faint callout boxes on the radar
+try {
+    const p = JSON.parse(localStorage.getItem(ZONE_PREFS_KEY) || 'null');
+    if (p) { zoneLabels = p.labels !== false; zoneOutlines = !!p.outlines; }
+} catch (e) { /* storage blocked - defaults */ }
+const hasZones = () => mapZones.length > 0;
 let utilityOwners   = new Set();  // player names; empty = everyone's utility (additive spotlight)
 
 // Derived per rebuild - keyed by "m:rn"
@@ -281,7 +301,7 @@ let isPlaying     = false;
 let speedMult     = 1.0;
 let lastFrameTime = 0;
 
-// Shared pan/zoom view transform (static/viewport.js, §2) - imported verbatim so
+// Shared pan/zoom view transform (static/viewport.js) - imported verbatim so
 // the overlay gets wheel-zoom-at-cursor, drag-to-pan and dbl-click reset. worldToCanvas()
 // returns BASE (un-zoomed) coords; render() draws the map + entities under the
 // transform, then clears it for the screen-space kill feed.
@@ -361,9 +381,10 @@ function loadMatch(mi) {
         // Overlaying several matches at once would otherwise cost hundreds of
         // MB of heap for data that is only ever drawn as nade trails.
         // ensureGrenades() fetches the full document if and when it's needed.
-        const res = await fetch(`/data/slim/${M.file}`);
+        const res = await fetch(`/data/slim/${encodeURIComponent(M.file)}`);
         if (!res.ok) throw new Error(`${M.file}: HTTP ${res.status}`);
         const data = await res.json();
+        data.flashes = Match2DLogic.dedupeFlashes(data.flashes);   // older parses doubled them
 
         M.master     = data;
         M.slim       = !data.grenades;
@@ -388,6 +409,7 @@ function loadMatch(mi) {
             mapImg.onerror = () => { mapImageReady = false; render(); };
             mapImg.src = MapsLogic.radarUrl(mapName);
             updateLayerButtons();   // mapName is only known now
+            loadMapZones();
         }
 
         // Hero band (map icon/name/mode, avg rank, rounds/kills/dmg pills) -
@@ -448,7 +470,7 @@ function mergeRoster(data, mi) {
     syncSelectionUI();
 }
 
-// Per-match fixed team identity for the Player panel (ported from
+// Per-match fixed team identity for the Player panel (the same as
 // templates/match.html's ensureSideMap/teamIdOf, scoped to a match object `M`
 // instead of a page-global - this page can have several matches loaded at
 // once, each with its own roster/halftime schedule). A player's SIDE swaps at
@@ -465,7 +487,7 @@ function ensureMatchSideMap(M) {
     const note = (name, side, rnum) => {
         const s = normSide(side);
         if (!name || !s || rnum == null || m.has(name)) return;
-        m.set(name, isSwappedAtRound(rnum) ? (s === 'ct' ? 't' : 'ct') : s);   // back to first-half frame
+        m.set(name, isSwappedAtRound(rnum, M) ? (s === 'ct' ? 't' : 'ct') : s);   // back to first-half frame
     };
     (M.master?.kills || []).forEach(k => { note(k.attacker_name, k.attacker_side, k.round_num); note(k.victim_name, k.victim_side, k.round_num); });
     (M.master?.damage || []).forEach(d => { note(d.attacker_name, d.attacker_side, d.round_num); note(d.victim_name, d.victim_side, d.round_num); });
@@ -480,7 +502,7 @@ function matchTeamIdOf(M, name) {   // 1 = first-half CT, 2 = first-half T, 0 = 
 function sideInRound(M, name, rn) {
     const fh = M ? ensureMatchSideMap(M).get(name) : null;
     if (!fh) return null;
-    return isSwappedAtRound(rn) ? (fh === 'ct' ? 't' : 'ct') : fh;
+    return isSwappedAtRound(rn, M) ? (fh === 'ct' ? 't' : 'ct') : fh;
 }
 /** A thrower's colour: their side's under By Team (utility is a player's, so
  *  it follows the players' colouring), the selection's otherwise. */
@@ -510,7 +532,7 @@ function matchTeamNames(M) {
 function needsGrenades(M) {
     if (!M.slim) return false;
     if (showUtil.nade) return true;
-    // Pre-2026-07-18 parses have no `weapon` on infernos, so molotov vs CT
+    // Older parses have no `weapon` on infernos, so molotov vs CT
     // incendiary can only be recovered by correlating fire-nade trajectories
     // (UtilFXLogic.classifyInfernos). Without them every fire would render as
     // a T molotov - wrong radius and wrong rim colour.
@@ -521,7 +543,7 @@ function needsGrenades(M) {
 function ensureGrenades(M) {
     if (!M.slim) return Promise.resolve();
     if (!M.fullPromise) {
-        M.fullPromise = fetch(`/data/${M.file}`)
+        M.fullPromise = fetch(`/data/${encodeURIComponent(M.file)}`)
             .then(r => r.ok ? r.json() : null)
             .then(full => {
                 if (!full) return;
@@ -564,7 +586,9 @@ async function fetchChunk(M, idx) {
     return data;
 }
 
-async function ensureChunks() {
+// Returns false when a newer rebuild started while chunks were loading: the
+// merge is then left to it, so an older selection can't overwrite the tickMap.
+async function ensureChunks(gen) {
     const byMatch = new Map();   // matchIdx -> Set(round_num)
     for (const sel of selectedRounds) {
         if (!byMatch.has(sel.m)) byMatch.set(sel.m, new Set());
@@ -579,10 +603,11 @@ async function ensureChunks() {
     }
     if (tasks.length) {
         showLoading(`Loading ${tasks.length} chunk${tasks.length > 1 ? 's' : ''}…`);
-        await Promise.all(tasks);
-        hideLoading();
+        try { await Promise.all(tasks); } finally { hideLoading(); }
     }
+    if (gen !== rebuildGen) return false;
     for (const [mi, rset] of byMatch) mergeLoadedChunks(MATCHES[mi], [...rset]);
+    return true;
 }
 
 // Rebuild a match's tickMap from the chunks covering its selected rounds, so
@@ -601,15 +626,23 @@ function mergeLoadedChunks(M, rnums) {
 // ═══════════════════════════════════════════════════════════════════════════
 // Precompute tracks + utility for the current selection
 // ═══════════════════════════════════════════════════════════════════════════
+let rebuildGen = 0;   // bumped per rebuild; a superseded one stops at its next await
 async function rebuild() {
+    const gen = ++rebuildGen;
     if (!selectedRounds.length) {
         tracks = {}; roundUtil = {}; maxLen = 0; relTick = 0;
         timeline.max = 0; timeline.value = 0; timelineA.max = 0;
         buildLegend(); render(); setStatus('Select one or more rounds');
         return;
     }
-    await ensureChunks();
-    await ensureGrenadesForSelection();
+    try {
+        if (!await ensureChunks(gen)) return;
+        await ensureGrenadesForSelection();
+    } catch (e) {
+        if (gen === rebuildGen) setStatus('Could not load round data: ' + (e && e.message || e));
+        return;
+    }
+    if (gen !== rebuildGen) return;
     buildTracks();
     buildUtil();
     buildFeedKills();
@@ -748,7 +781,7 @@ function buildUtil() {
 }
 
 // Kills across all selected rounds, round-relative and sorted ascending, feeding
-// the in-canvas kill feed (§3). Same round window as buildUtil().
+// the in-canvas kill feed. Same round window as buildUtil().
 function buildFeedKills() {
     const all = [];
     // With several rounds sharing one timeline, each row says which round it
@@ -843,13 +876,91 @@ function updateLayerButtons() {
         : 'Auto';
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// Callout zones - player labels and outlines (static/zones.logic.js)
+// ═══════════════════════════════════════════════════════════════════════════
+function loadMapZones() {
+    const forMap = mapName;
+    fetch('/map-zones?map=' + encodeURIComponent(forMap))
+        .then(r => r.json())
+        .then(d => {
+            if (forMap !== mapName) return;
+            mapZones = (d && d.ok && Array.isArray(d.zones)) ? d.zones : [];
+            zoneRects = null;
+            syncZoneControls();
+            render();
+        })
+        .catch(() => { mapZones = []; syncZoneControls(); });
+}
+
+function saveZonePrefs() {
+    try { localStorage.setItem(ZONE_PREFS_KEY, JSON.stringify({ labels: zoneLabels, outlines: zoneOutlines })); }
+    catch (e) { /* storage blocked - the session still works */ }
+}
+
+// The Display box's Zones row: off and explained on a map with no zone data.
+function syncZoneControls() {
+    const row = document.getElementById('zone-row');
+    if (!row) return;
+    const on = hasZones();
+    row.classList.toggle('na-zones', !on);
+    row.querySelectorAll('input').forEach(c => { c.disabled = !on; });
+    const lab = document.getElementById('chkZoneLabels');
+    const out = document.getElementById('chkZoneOutlines');
+    if (lab) lab.checked = zoneLabels;
+    if (out) out.checked = zoneOutlines;
+    const note = document.getElementById('zone-none');
+    if (note) note.hidden = on || !mapName;
+}
+
+/** Readable callout a sample stands in, or '' (no zone data / outside every box). */
+function zoneLabelAt(s) {
+    if (!mapZones.length || !s) return '';
+    const z = ZonesLogic.zoneAt(mapZones, s.X, s.Y, s.Z);
+    return z ? ZonesLogic.label(z.name) : '';
+}
+
+// Every callout box as a faint dashed rectangle, named where the name fits.
+// Largest first, so a nested box (a site's default spot) is drawn over the
+// region it sits in. On Nuke/Vertigo a box on the hidden floor fades the same
+// way the players standing there do.
+function drawZoneOutlines() {
+    if (!zoneOutlines || !mapZones.length || !mapConfig) return;
+    if (!zoneRects) {
+        zoneRects = mapZones
+            .map(zone => ({ zone, r: ZonesLogic.rectFor(zone, worldToCanvas), text: ZonesLogic.label(zone.name) }))
+            .sort((a, b) => b.r.w * b.r.h - a.r.w * a.r.h);
+    }
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.font = '600 10px ' + FmtLogic.FONT_NARROW;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const { zone, r, text } of zoneRects) {
+        const a = layerAlpha(ZonesLogic.midZ(zone));
+        ctx.globalAlpha = 0.5 * a;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+        ctx.strokeRect(r.x, r.y, r.w, r.h);
+        if (r.h >= 12 && ctx.measureText(text).width + 6 <= r.w) {
+            ctx.setLineDash([]);
+            ctx.globalAlpha = 0.85 * a;
+            ctx.fillStyle = 'rgba(255,255,255,0.9)';
+            ctx.shadowColor = 'rgba(0,0,0,0.9)'; ctx.shadowBlur = 3;
+            ctx.fillText(text, r.x + r.w / 2, r.y + r.h / 2);
+            ctx.shadowBlur = 0;
+        }
+    }
+    ctx.restore();
+}
+
 /**
  * Draw one frame. Same order contract as viewer.js: viewport transform, then
  * background and all world entities in base 1024² coords, then
  * Viewport.clear(ctx) before any screen-space HUD.
  */
 function render() {
-    // Draw the map + all world entities under the shared pan/zoom transform (§2/§3)
+    // Draw the map + all world entities under the shared pan/zoom transform
     // so every worldToCanvas() call inherits zoom for free; then clear the transform
     // and draw the screen-space HUD (kill feed / messages).
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -866,6 +977,7 @@ function render() {
     // Under the rounds, over the radar: the heatmap is context for whatever
     // is being replayed, not a layer that hides it.
     const heat = drawQueryHeat();
+    drawZoneOutlines();
 
     if (!selectedRounds.length) {
         Viewport.clear(ctx);
@@ -1296,10 +1408,11 @@ function drawRoundPlayers(sel, k) {
             || (nameMode === 'auto' && (selectedRounds.length <= 1 || focused
                                         || named.has(name)));
         if (showName) {
+            const zl = zoneLabels ? zoneLabelAt(s) : '';
             ctx.fillStyle   = 'white';
             ctx.font        = (focused ? 'bold 13px ' : 'bold 11px ') + FmtLogic.FONT_NARROW;
             ctx.shadowColor = 'rgba(0,0,0,0.95)'; ctx.shadowBlur = 4;
-            ctx.fillText(name + tag, pos.x + bodyR + 3, pos.y + 4);
+            ctx.fillText(name + tag + (zl ? ' \u00b7 ' + zl : ''), pos.x + bodyR + 3, pos.y + 4);
             ctx.shadowBlur = 0;
         }
         ctx.restore();   // pop the dim globalAlpha
@@ -1459,10 +1572,8 @@ function buildMatchSections() {
         // same as being told.
         const entry = M.file === SCOPE_CTX.entry
             ? '<span class="mentry" title="the match you came from">⌂</span>' : '';
-        // The way down from a map-wide or corpus-wide page to one match. Text,
-        // not a third glyph on a row that already carries ⌂ and ▸.
-        const only = '<span class="mscope" data-mi="' + mi
-            + '" title="Analyse only this match">only</span>';
+        // Which matches are in scope is the Matches tab's job (its checklist
+        // and "only"); this head just opens the match's round grid.
         sec.innerHTML = `
             <div class="match-head" id="mhead-${mi}">
                 <span class="mtag" style="--mc:${matchColor(mi)}">M${mi + 1}</span>
@@ -1471,22 +1582,13 @@ function buildMatchSections() {
                 <span class="mmode">${FmtLogic.esc(M.mode)}</span>
                 <span class="mscore" id="mscore-${mi}"></span>
                 <span class="mcount" id="mcount-${mi}"></span>
-                ${only}
                 <span class="chev" id="mchev-${mi}">▸</span>
             </div>
             <div class="match-body" id="mbody-${mi}" style="display:none">
                 <div class="rfilters" id="rfilters-${mi}"></div>
                 <div class="round-grid" id="rgrid-${mi}"></div>
             </div>`;
-        sec.querySelector('.match-head').onclick = (e) => {
-            // "only" scopes the page; it must not also expand the section it
-            // sits in, which is what the rest of the head does.
-            if (e.target.closest('.mscope')) {
-                if (typeof Analyser !== 'undefined') Analyser.setScopeFiles([M.file]);
-                return;
-            }
-            toggleSection(mi);
-        };
+        sec.querySelector('.match-head').onclick = () => toggleSection(mi);
         matchSections.appendChild(sec);
     });
     // One row standing in for everything the current scope leaves out. Hiding
@@ -1496,9 +1598,71 @@ function buildMatchSections() {
     more.className = 'match-more';
     more.id = 'match-more';
     more.style.display = 'none';
-    more.onclick = () => { if (typeof Analyser !== 'undefined') Analyser.setScope('map'); };
+    more.onclick = () => showSideTab('matches');
     matchSections.appendChild(more);
+    buildMatchChecklist();
     syncScopeRail();
+}
+
+/**
+ * The Matches tab's checklist: one row per offered match (MATCHES - this
+ * page's map), ticked when it is in scope. Ticking builds a set scope through
+ * Analyser.setScopeFiles; "only" narrows to one; "Select all" widens back to
+ * the map. Built once (MATCHES never changes on a page), synced on every scope
+ * change by syncMatchChecklist().
+ */
+function buildMatchChecklist() {
+    const list = document.getElementById('m-list');
+    if (!list) return;
+    list.innerHTML = MATCHES.map((M, mi) => {
+        const entry = M.file === SCOPE_CTX.entry
+            ? '<span class="mentry" title="the match you came from">⌂</span>' : '';
+        return `<label class="m-row" data-mi="${mi}">
+            <input type="checkbox" data-mi="${mi}">
+            <span class="mtag" style="--mc:${matchColor(mi)}">M${mi + 1}</span>${entry}
+            <span class="mlabel">${FmtLogic.esc(M.label)}</span>
+            <span class="mmode">${FmtLogic.esc(M.mode)}</span>
+            <span class="mscope" data-only="${mi}" title="Analyse only this match">only</span>
+        </label>`;
+    }).join('');
+    list.addEventListener('click', e => {
+        const only = e.target.closest('[data-only]');
+        if (!only || typeof Analyser === 'undefined') return;
+        e.preventDefault();   // the row is a <label>: don't also toggle its box
+        Analyser.setScopeFiles([MATCHES[+only.dataset.only].file]);
+    });
+    list.addEventListener('change', e => {
+        if (!e.target.matches('input[data-mi]') || typeof Analyser === 'undefined') return;
+        const files = [...list.querySelectorAll('input[data-mi]:checked')].map(c => MATCHES[+c.dataset.mi].file);
+        // Every match ticked (or none left) is the whole map, not a set that
+        // happens to contain all of it.
+        if (!files.length || files.length === MATCHES.length) Analyser.setScope('map');
+        else Analyser.setScopeFiles(files);
+    });
+    const all = document.getElementById('m-all');
+    if (all) all.onclick = () => { if (typeof Analyser !== 'undefined') Analyser.setScope('map'); };
+}
+
+function syncMatchChecklist() {
+    const list = document.getElementById('m-list');
+    if (!list) return;
+    const files = scopeState ? scopeState.files : null;
+    const allMaps = scopeState && scopeState.kind === 'all';
+    list.querySelectorAll('.m-row').forEach(row => {
+        const M = MATCHES[+row.dataset.mi];
+        const on = !files || files.indexOf(M.file) >= 0;
+        row.classList.toggle('on', on);
+        row.querySelector('input').checked = on;
+        const only = row.querySelector('.mscope');
+        if (only) only.classList.toggle('on', !!files && files.length === 1 && files[0] === M.file);
+    });
+    const title = document.getElementById('m-list-title');
+    const where = MapsLogic.label(SCOPE_CTX.map) || 'this map';
+    if (title) title.textContent = allMaps ? `Matches on ${where} (plus every other map)` : `Matches on ${where}`;
+    const n = document.getElementById('tab-matches-n');
+    // `files` is the in-scope list for every kind (all of this map's under
+    // 'map' and 'all'), so the badge goes by the kind.
+    if (n) n.textContent = allMaps ? 'all' : (files ? files.length : MATCHES.length);
 }
 
 /**
@@ -1531,9 +1695,10 @@ function syncScopeRail() {
 }
 
 /**
- * Render the scope bar: the one control that says what this page is analysing
- * and switches it. It drives BOTH halves of the page (the query and the rail),
- * which is why it lives above them rather than inside the Find tab.
+ * Render the scope controls (the Matches tab): what this page is analysing,
+ * and the switch. It drives BOTH halves of the page (the query and the rail),
+ * which is why it is its own tab - the workflow's first step - rather than
+ * part of Find.
  */
 function renderScopeBar() {
     if (!scopeSegsEl || !scopeState) return;
@@ -1556,6 +1721,8 @@ function renderScopeBar() {
             `<option value="${FmtLogic.esc(m.map)}">${FmtLogic.esc(MapsLogic.label(m.map))} (${m.n})</option>`).join('');
         scopeMapEl.value = ctx.map || '';
         scopeMapEl.style.display = maps.length > 1 ? '' : 'none';
+        const row = document.getElementById('m-maprow');
+        if (row) row.hidden = maps.length <= 1;
         scopeMapEl.title = scopeState.kind === 'all'
             ? 'Which map the overlay and heatmap draw - the query still covers every map'
             : 'Which map to analyse';
@@ -1671,6 +1838,7 @@ function onScopeChanged(state) {
     renderScopeBar();
     renderFlow();
     syncScopeRail();
+    syncMatchChecklist();
     syncRailFocus(state);
     syncScopeUrl(state);
 }
@@ -1719,9 +1887,9 @@ function buildRoundGridFor(mi) {
         grid.appendChild(btn);
     });
 
-    // Header score: Team 1 : Team 2, i.e. the match result. It used to count
-    // CT-side wins against T-side wins, which is not a score at all once the
-    // teams swap sides at halftime - 13:9 read as the result and wasn't.
+    // Header score: Team 1 : Team 2, i.e. the match result - not CT-side wins
+    // against T-side wins, which is not a score at all once the teams swap
+    // sides at halftime.
     // Colours follow the fixed-identity convention (Team 1 = first-half CT).
     const score = document.getElementById('mscore-' + mi);
     if (score) {
@@ -1729,7 +1897,7 @@ function buildRoundGridFor(mi) {
         MATCHES[mi].rounds.forEach(r => {
             const w = (r.winner || '').toLowerCase();
             if (w !== 'ct' && w !== 't') return;
-            if (teamIdForSide(r.round_num, w) === 1) t1++; else t2++;
+            if (teamIdForSide(r.round_num, w, MATCHES[mi]) === 1) t1++; else t2++;
         });
         score.innerHTML = `<span class="ct">${t1}</span>:<span class="t">${t2}</span>`;
         score.title = `Team 1 ${t1} : ${t2} Team 2 - rounds won`;
@@ -1772,7 +1940,7 @@ function buildRoundFiltersFor(mi) {
 // Union (on) or remove (off) def's matching rounds in match mi - other
 // matches, and this match's rounds matching OTHER defs, are untouched.
 function applyRoundFilter(mi, def, on) {
-    const matching = MATCHES[mi].rounds.filter(r => roundMatchesDef(r, def));
+    const matching = MATCHES[mi].rounds.filter(r => roundMatchesDef(r, def, MATCHES[mi]));
     if (on) {
         matching.forEach(r => {
             if (!selectedRounds.some(s => s.m === mi && s.rn === r.round_num))
@@ -1795,7 +1963,7 @@ function syncRoundFilterCheckboxes(mi) {
     ROUND_FILTER_DEFS.forEach(def => {
         const input = box.querySelector(`input[data-key="${def.key}"]`);
         if (!input) return;
-        const matching = MATCHES[mi].rounds.filter(r => roundMatchesDef(r, def));
+        const matching = MATCHES[mi].rounds.filter(r => roundMatchesDef(r, def, MATCHES[mi]));
         const nSel = matching.filter(r => selRns.has(r.round_num)).length;
         input.checked = matching.length > 0 && nSel === matching.length;
         input.indeterminate = nSel > 0 && nSel < matching.length;
@@ -2068,7 +2236,7 @@ function buildLegend() {
         const len = tracks[keyOf(sel)] ? (tracks[keyOf(sel)].len / TICKRATE).toFixed(0) : '?';
         const lab = multiMatch ? `M${sel.m + 1}·R${sel.rn}` : `R${sel.rn}`;
         item.innerHTML = `<span class="leg-dot" style="background:${selColor(sel, k)}"></span>
-            ${lab} <span class="leg-sub">${(r && r.winner ? r.winner.toUpperCase() : '')} · ${len}s</span>
+            ${lab} <span class="leg-sub">${(r && r.winner ? FmtLogic.esc(String(r.winner).toUpperCase()) : '')} · ${len}s</span>
             <span class="leg-x" title="Remove this round">×</span>`;
         item.querySelector('.leg-x').onclick = () => toggleRound(sel.m, sel.rn);
         legendEl.appendChild(item);
@@ -2150,9 +2318,10 @@ function showSideTab(name, reveal) {
 // ═══════════════════════════════════════════════════════════════════════════
 // Flow strip + empty-map card (static/analyserflow.logic.js)
 // ═══════════════════════════════════════════════════════════════════════════
-// The page's steps: 1 Matches (the scope bar) → 2 Find → 3 Results → 4 On the
-// map. A query never draws anything by itself; these two surfaces are what
-// say so, and offer the step that connects them.
+// The page's steps: 1 Matches (the Matches tab) → 2 Find → 3 Results → 4
+// Insight (breakdown · heatmap · rounds replayed on the map). A query never
+// draws anything by itself; the strip and the empty-map card say so, and offer
+// the step that connects them.
 function onQueryResults(res) {
     lastResults = res;
     renderFlow();
@@ -2167,6 +2336,7 @@ function renderFlow() {
         results: lastResults,
         overlayRounds: selectedRounds.length,
         heatOn: !!(lastResults && lastResults.heatOn),
+        groupByLabel: (lastResults && lastResults.groupByLabel) || '',
         // The radar the canvas draws - the overlay skips every other map.
         map: mapName || (SCOPE_CTX.map ? MapsLogic.canonical(SCOPE_CTX.map) : ''),
         mapLabel: MapsLogic.label(mapName || SCOPE_CTX.map) || '',
@@ -2191,6 +2361,12 @@ function renderFlow() {
         mapBtn.classList.add('pulse');
     }
     lastMapState = steps.map.state;
+    // Step 1 is the scope, said the way the Matches tab's buttons say it.
+    const mv = document.getElementById('flow-matches');
+    if (mv && scopeState) {
+        mv.textContent = ScopeLogic.label(scopeState.kind, scopeState.ctx, scopeState.counts);
+        mv.parentElement.title = 'Which matches the search and the map draw from - change it in the Matches tab.';
+    }
 
     const card = AnalyserFlowLogic.emptyCard(input);
     const text = document.getElementById('map-empty-text');
@@ -2207,14 +2383,12 @@ function renderFlow() {
 function wireFlow() {
     document.querySelectorAll('.flow-step[data-flow]').forEach(btn => btn.addEventListener('click', () => {
         const step = btn.dataset.flow;
-        if (step === 'find') showSideTab('find', true);
+        if (step === 'matches') showSideTab('matches', true);
+        else if (step === 'find') showSideTab('find', true);
         else if (step === 'map') {
-            // "Next" means the map is empty with results waiting - the card on
-            // the map is where that is answered, so go there, not to a tab.
-            if (btn.classList.contains('next')) {
-                const wrap = document.getElementById('map-wrap');
-                if (wrap) wrap.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-            } else showSideTab('rounds', true);
+            // Insight lives in the panel at the head of the results.
+            const ins = document.getElementById('q-insight');
+            if (ins) ins.scrollIntoView({ block: 'center', behavior: 'smooth' });
         } else if (step === 'results') {
             const r = document.getElementById('results-wrap');
             if (r) r.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -2357,6 +2531,13 @@ function wireControls() {
         render();
     };
 
+    const chkZoneLabels = document.getElementById('chkZoneLabels');
+    const chkZoneOutlines = document.getElementById('chkZoneOutlines');
+    if (chkZoneLabels) chkZoneLabels.onchange = e => { zoneLabels = e.target.checked; saveZonePrefs(); render(); };
+    if (chkZoneOutlines) chkZoneOutlines.onchange = e => { zoneOutlines = e.target.checked; saveZonePrefs(); render(); };
+    syncZoneControls();
+
+
     document.getElementById('chkFreeze').onchange = e => {
         includeFreeze = e.target.checked;
         relTick = 0;
@@ -2374,8 +2555,8 @@ function wireControls() {
     // Space = play/pause, ←/→ = step one tick (Shift = 1 second). Left alone
     // whenever a control that uses those keys itself has focus: a text box, a
     // dropdown (the unit/sort/break-down selects), or any slider other than
-    // the timeline's own two - the HUD size slider's arrows used to move the
-    // playhead instead. A focused BUTTON is still ours: after clicking Play,
+    // the timeline's own two - otherwise the HUD size slider's arrows would
+    // move the playhead. A focused BUTTON is still ours: after clicking Play,
     // Space should pause, not press Play again.
     document.addEventListener('keydown', e => {
         const t = e.target, tag = t && t.tagName;

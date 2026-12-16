@@ -1,14 +1,11 @@
-// Package assets is the Go destination for assetindex.py, assetimport.py and
-// mapzone_extract.py, per GO_MIGRATION.md's Phase 5: the last steps of getting
-// CS2 UI icons into the app (tint the Premier banner, write the manifest), the
-// manual icon import, and Valve's named callout regions extracted from each
-// map's VPK. See those modules' docstrings and CLAUDE.md's "CS2 UI image
-// assets" and "Map zones" sections for why each is shaped the way it is; the
-// comments here say what a Go default would have changed.
+// Package assets handles the app's extracted CS2 assets: the last steps of
+// getting CS2 UI icons into the app (tint the Premier banner, write the
+// manifest), the manual icon import (assetimport.go), and Valve's named
+// callout regions extracted from each map's VPK (mapzone.go).
 //
-// Every writer produces the bytes its Python original writes - the Settings
-// page runs either server against the same assets and analysis_data
-// directories during the coexistence window.
+// Filenames are matched with Unicode-aware digit and whitespace classes
+// (util.go), and every writer produces stable bytes, so re-running an
+// extraction over an existing install changes nothing it does not have to.
 package assets
 
 import (
@@ -30,7 +27,7 @@ import (
 // what the import routes.
 var ImageExts = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".svg": true}
 
-// DeathnoticeKeys matches DEATHNOTICE_KEYS: VPK filename stem -> the
+// DeathnoticeKeys maps a VPK filename stem -> the
 // condition key static/killfeed.js looks up.
 var DeathnoticeKeys = map[string]string{
 	"icon_headshot":       "headshot",
@@ -43,7 +40,7 @@ var DeathnoticeKeys = map[string]string{
 	"smokegrenade_impact": "smokegrenade_impact",
 }
 
-// TierColors matches TIER_COLORS - @define color-csrating-tier-0..6 in
+// TierColors are the Premier tier colors - @define color-csrating-tier-0..6 in
 // panorama/styles/rating_emblem.vcss_c. Transcribed, never picked.
 var TierColors = []string{"#b0c3d9", "#8cc6ff", "#6a7dff", "#c166ff", "#f03cff", "#eb4b4b", "#ffd700"}
 
@@ -84,7 +81,7 @@ func splitext(name string) (string, string) {
 	return name[:cut], name[cut:]
 }
 
-// DeriveKey matches derive_key(): the logical key a file is reachable under
+// DeriveKey returns the logical key a file is reachable under
 // for a kind, or "" when it is not an asset of that kind.
 func DeriveKey(kind, filename string) string {
 	stem, _ := splitext(filename)
@@ -98,7 +95,7 @@ func DeriveKey(kind, filename string) string {
 		}
 		n, ok := pyIntDigits(m[1])
 		if !ok {
-			return m[1] // beyond 2^53: Python's int() would still take it
+			return m[1] // beyond 2^53: keep the digits as written
 		}
 		return strconv.FormatInt(n, 10)
 	case "map_icons":
@@ -129,7 +126,7 @@ func isFile(p string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// ScanKind matches scan_kind(): (key -> "kind/file" in insertion order,
+// ScanKind returns (key -> "kind/file" in insertion order,
 // dropped) for one kind directory, scanned NON-recursively, sorted, first file
 // wins a key. A missing directory is an empty kind.
 func ScanKind(assetsDir, kind string) (*pyval.Dict, int) {
@@ -142,7 +139,7 @@ func ScanKind(assetsDir, kind string) (*pyval.Dict, int) {
 	for i, e := range entries {
 		names[i] = e.Name()
 	}
-	sort.Strings(names) // UTF-8 byte order == Python's code-point order
+	sort.Strings(names) // UTF-8 byte order == code-point order
 	dropped := 0
 	for _, f := range names {
 		_, ext := splitext(f)
@@ -171,9 +168,9 @@ func isoNowZ() string {
 	return time.Now().UTC().Format("2006-01-02T15:04:05.000") + "Z"
 }
 
-// WriteManifest matches write_manifest(): scan every kind and write
-// <assetsDir>/manifest.json atomically - compact JSON, raw UTF-8, trailing
-// newline, keys in Python's order. generated "" means now. Returns
+// WriteManifest scans every kind and writes <assetsDir>/manifest.json
+// atomically - compact JSON, raw UTF-8, trailing newline, keys in a fixed
+// order. generated "" means now. Returns
 // ErrNothingToIndex (writing nothing) when there is nothing to index: an
 // empty manifest would switch the icon features on with no icons behind them.
 func WriteManifest(assetsDir, generated string) (int, []string, error) {
@@ -216,7 +213,7 @@ func atomicWrite(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
-// expandHex matches _expand().
+// expandHex normalises a "#rgb" or "#rrggbb" color to lowercase "#rrggbb".
 func expandHex(hex string) (string, error) {
 	h := pyval.Lower(strings.TrimSpace(hex))
 	switch {
@@ -228,10 +225,9 @@ func expandHex(hex string) (string, error) {
 	return "", fmt.Errorf("not a hex colour: %s", hex)
 }
 
-// WashColor matches wash_color(): Panorama's wash-color, a per-channel 8-bit
-// multiply rounded half up exactly - (2v+255)//510. Every operand is
-// non-negative, so Go's truncating division is Python's floor division here
-// (the §8 question; tested).
+// WashColor is Panorama's wash-color: a per-channel 8-bit multiply rounded
+// half up exactly - (2v+255)/510. Every operand is non-negative, so Go's
+// truncating division is floor division here.
 func WashColor(hex, wash string) (string, error) {
 	c, err := expandHex(hex)
 	if err != nil {
@@ -250,7 +246,7 @@ func WashColor(hex, wash string) (string, error) {
 	return out, nil
 }
 
-// TintSVG matches tint_svg(): wash every 6-digit hex literal and re-suffix
+// TintSVG washes every 6-digit hex literal and re-suffixes
 // Valve's shared gradient/clip ids.
 func TintSVG(svg, wash, idSuffix string) string {
 	svg = hex6Re.ReplaceAllStringFunc(svg, func(m string) string {
@@ -263,10 +259,10 @@ func TintSVG(svg, wash, idSuffix string) string {
 	return valveIDRe.ReplaceAllLiteralString(svg, "_"+idSuffix)
 }
 
-// TintPremier matches tint_premier(): premier_tier0..6.svg (+ premier_none.svg)
-// from the grey sources. No source is not an error - an import may bring the
-// tinted files themselves. Bytes are read and written untouched otherwise
-// (newline=” in Python), so a CRLF source stays CRLF.
+// TintPremier writes premier_tier0..6.svg (+ premier_none.svg) from the grey
+// sources. No source is not an error - an import may bring the tinted files
+// themselves. Bytes are read and written untouched otherwise, so a CRLF
+// source stays CRLF.
 func TintPremier(assetsDir string) (int, []string, error) {
 	d := filepath.Join(assetsDir, "premier")
 	src := filepath.Join(d, PremierSource)
@@ -303,7 +299,7 @@ func TintPremier(assetsDir string) (int, []string, error) {
 	return n, lines, nil
 }
 
-// Finish matches finish(): tint, then index -> (ok, one-line message, log
+// Finish tints, then indexes -> (ok, one-line message, log
 // lines). Never fails for an expected reason with an error of its own, so a
 // route reports it instead of answering 500.
 func Finish(assetsDir string) (bool, string, []string) {

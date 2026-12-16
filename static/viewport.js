@@ -4,10 +4,11 @@
  * and double-click-to-reset on a canvas, and applies the transform to a 2D
  * context around world-space drawing. Pure math lives in viewport.logic.js.
  *
- * Wheel ownership: the canvas takes the wheel only while the view is zoomed in
- * or a zoom modifier (Ctrl/Cmd/Shift) is held. At the default view a bare wheel
- * is passed to the page, so a canvas that fills a small window can be scrolled
- * past instead of trapping the page behind it.
+ * Wheel ownership (ViewportLogic.wheelIntent): a bare wheel zooms, except that
+ * at the default view it is handed to the page while a page scroll is in
+ * progress, when it would zoom out (a no-op there), or when the canvas fills
+ * the window - so the page can always be scrolled past the map. Ctrl/Cmd/Shift
+ * + wheel always zooms.
  *
  * Perf: no per-frame allocation - the transform is a single setTransform() call
  * per frame; interaction handlers only mutate the shared view object and ask the
@@ -78,15 +79,28 @@
         // Ctrl/Cmd/Shift all mean "this wheel is a zoom".
         const zoomIntent = (ev) => ev.ctrlKey || ev.metaKey || ev.shiftKey;
 
+        // When the page last scrolled - a wheel arriving inside the latch is
+        // the tail of a page scroll that the cursor carried onto the map.
+        let lastPageScroll = -Infinity;
+        const onScroll = () => { lastPageScroll = performance.now(); };
+
         const onWheel = (ev) => {
-            // The canvas used to preventDefault EVERY wheel event, so on a
-            // window small enough for the map to fill the viewport there was
-            // no way to scroll the page back up past it - the whole page was
-            // trapped behind the zoom. The map claims the wheel only when it
-            // is actually being used as a map: while it is already zoomed in,
-            // or while a zoom modifier is held. At the default view a bare
-            // wheel is what it looks like - a page scroll.
-            if (!zoomIntent(ev) && L.isReset(view)) { hint.show(); return; }
+            // preventDefault on EVERY wheel event would leave no way to scroll
+            // the page back up past a map that fills a small window - the
+            // whole page trapped behind the zoom - and requiring a modifier
+            // at the default view would make the plain zoom undiscoverable.
+            // wheelIntent keeps the bare-wheel zoom and gives the page every
+            // wheel the map would otherwise trap.
+            const box = canvas.getBoundingClientRect();
+            const intent = L.wheelIntent(view, {
+                modifier: zoomIntent(ev),
+                zoomIn: ev.deltaY < 0,
+                sinceScrollMs: performance.now() - lastPageScroll,
+                canvasW: box.width, canvasH: box.height,
+                viewportW: window.innerWidth, viewportH: window.innerHeight,
+            });
+            if (intent === 'hint') hint.show();
+            if (intent !== 'zoom') return;
             ev.preventDefault();
             const p = eventToCanvas(canvas, ev);
             L.zoomAt(view, p.x, p.y, ev.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP);
@@ -119,6 +133,7 @@
         };
         const onDblClick = (ev) => { ev.preventDefault(); L.reset(view); onChange(); };
 
+        window.addEventListener('scroll', onScroll, { passive: true });
         canvas.addEventListener('wheel', onWheel, { passive: false });
         canvas.addEventListener('pointerdown', onDown);
         canvas.addEventListener('pointermove', onMove);
@@ -133,6 +148,7 @@
             // also want click-to-select ignore the click at the end of a pan.
             didDrag: () => movedPx > 4,
             unbind() {
+                window.removeEventListener('scroll', onScroll);
                 canvas.removeEventListener('wheel', onWheel);
                 canvas.removeEventListener('pointerdown', onDown);
                 canvas.removeEventListener('pointermove', onMove);

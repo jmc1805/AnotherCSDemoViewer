@@ -1,6 +1,6 @@
 # Vendored fonts
 
-Downloaded by `tools/fetch_fonts.py` from the Google Fonts API and committed so
+Downloaded by `tools/assets/fetch_fonts.py` from the Google Fonts API and committed so
 the app renders identically with no network - see `static/fonts.css`.
 
 | Family | Licence | Upstream |

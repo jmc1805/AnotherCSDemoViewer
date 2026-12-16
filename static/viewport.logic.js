@@ -65,5 +65,37 @@
         return s.x > -margin && s.x < w + margin && s.y > -margin && s.y < h + margin;
     }
 
-    return { create, clampScale, baseToScreen, screenToBase, zoomAt, panBy, reset, isReset, clampPan, isVisible };
+    // A page scroll this recent (ms) means a wheel gesture is already scrolling
+    // the page; the map must not grab it as the cursor crosses the canvas.
+    const SCROLL_LATCH_MS = 400;
+    // A canvas at least this share of the window's height AND width "fills"
+    // it: there is no page left beside it to put the cursor on, so a bare wheel
+    // stays a page scroll and only a modifier zooms. Height alone is not
+    // enough - the analyser's 1024px map is taller than a 1080p window but
+    // leaves half the width free beside it.
+    const FILL_FRAC_H = 0.9, FILL_FRAC_W = 0.75;
+
+    // Who owns a wheel event over the canvas → 'zoom' | 'pass' | 'hint'.
+    // 'pass' hands it to the page silently; 'hint' does too, but tells the
+    // user a modifier would zoom. Rules in precedence order:
+    //   modifier held               → zoom (always)
+    //   view already zoomed/panned  → zoom (the map is in use)
+    //   page scrolled just now      → pass (mid-scroll, don't capture)
+    //   zoom-out at reset           → pass (a no-op zoom; scroll instead)
+    //   canvas fills the window     → hint (the scroll-trap case)
+    //   otherwise                   → zoom
+    // w: { modifier, zoomIn, sinceScrollMs, canvasW, canvasH, viewportW, viewportH }
+    function wheelIntent(v, w) {
+        if (w.modifier) return 'zoom';
+        if (!isReset(v)) return 'zoom';
+        if (w.sinceScrollMs < SCROLL_LATCH_MS) return 'pass';
+        if (!w.zoomIn) return 'pass';
+        const fills = w.viewportH > 0 && w.viewportW > 0
+            && w.canvasH >= FILL_FRAC_H * w.viewportH
+            && w.canvasW >= FILL_FRAC_W * w.viewportW;
+        return fills ? 'hint' : 'zoom';
+    }
+
+    return { create, clampScale, baseToScreen, screenToBase, zoomAt, panBy, reset, isReset, clampPan, isVisible,
+             wheelIntent, SCROLL_LATCH_MS, FILL_FRAC_H, FILL_FRAC_W };
 }));

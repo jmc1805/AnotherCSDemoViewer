@@ -1,23 +1,21 @@
-// Package pyval is the part of Python's value model the web layer has to
-// reproduce exactly, per GO_MIGRATION.md's Phase 4: how a float prints, how
-// round() rounds, what `'%.1f' % x` produces, and what Flask's JSON encoder
-// writes. It exists because the templates (rendered by internal/jinja) and
-// several JSON routes are compared byte-for-byte against the Flask server,
-// and every one of these differs between Go's defaults and Python's:
+// Package pyval implements the value model and text formats the templates
+// (internal/jinja) and the stored/served JSON use: Python's rules for how a
+// float prints, how round() rounds, what `'%.1f' % x` produces and how
+// json.dumps writes. Each of these differs from Go's defaults:
 //
-//	value        Python              Go default
-//	80.0         str -> "80.0"       strconv 'g' -> "80"
-//	1e16         repr -> "1e+16"     same, but 1e15 -> "1e+15" vs "1000000000000000.0"
-//	round(2.5)   2 (half-even)       math.Round -> 3
-//	{"b":1,"a"}  Flask sorts keys    encoding/json sorts map keys, not struct fields
-//	non-ASCII    escaped (ensure_ascii) raw UTF-8
+//	value        this package            Go default
+//	80.0         str -> "80.0"           strconv 'g' -> "80"
+//	1e16         repr -> "1e+16"         same, but 1e15 -> "1e+15" vs "1000000000000000.0"
+//	round(2.5)   2 (half-even)           math.Round -> 3
+//	{"b":1,"a"}  sorted keys             encoding/json sorts map keys, not struct fields
+//	non-ASCII    escaped (ensure_ascii)  raw UTF-8
 //
-// VALUE MODEL. A "Python value" here is one of: nil (None), bool, int (any
-// Go integer type), float64, string, []any (list), *Dict (dict, insertion-
-// ordered), or map[string]any (a dict whose order nobody reads). The int vs
-// float distinction is load-bearing - `{{ p.adr }}` renders "0" for an int
-// zero and "0.0" for a float one - so builders of template data must pick
-// the Go type Python would have produced, not whichever is convenient.
+// VALUE MODEL. A value here is one of: nil (None), bool, int (any Go
+// integer type), float64, string, []any (list), *Dict (insertion-ordered
+// dict), or map[string]any (a dict whose order nobody reads). The int vs
+// float distinction matters - `{{ p.adr }}` renders "0" for an int zero and
+// "0.0" for a float one - so builders of template data must pick the type
+// deliberately, not whichever is convenient.
 package pyval
 
 import (
@@ -119,8 +117,8 @@ func (d *Dict) Copy() *Dict {
 	return out
 }
 
-// MarshalJSON writes the dict the way Flask's JSON provider does: sorted
-// keys, ensure_ascii, compact separators.
+// MarshalJSON writes the dict in the response-body format (FlaskCompact):
+// sorted keys, ensure_ascii, compact separators.
 func (d *Dict) MarshalJSON() ([]byte, error) {
 	s, err := Dumps(d, FlaskCompact)
 	return []byte(s), err
@@ -157,8 +155,7 @@ func FloatRepr(f float64) string {
 // Round is Python's round(x, ndigits) for a float: the correctly rounded
 // decimal of the EXACT binary value (so round(2.675, 2) == 2.67, because
 // 2.675 is stored as 2.67499999...), ties to even. strconv's fixed-precision
-// formatting has exactly those semantics, which is what CPython's
-// double_round does through dtoa.
+// formatting has exactly those semantics.
 func Round(x float64, ndigits int) float64 {
 	if math.IsNaN(x) || math.IsInf(x, 0) {
 		return x
@@ -374,11 +371,11 @@ type DumpOptions struct {
 }
 
 var (
-	// FlaskCompact is what Flask's JSON provider writes for a response
-	// body: sort_keys, ensure_ascii, (",", ":").
+	// FlaskCompact is the format of JSON response bodies: sorted keys,
+	// ensure_ascii, compact (",", ":") separators.
 	FlaskCompact = DumpOptions{SortKeys: true, ItemSep: ",", KeySep: ":", EnsureASCII: true}
-	// FlaskTemplate is what the `tojson` template filter writes: the same
-	// provider, but json.dumps' default separators (", ", ": ").
+	// FlaskTemplate is what the `tojson` template filter writes: the same,
+	// but with json.dumps' default separators (", ", ": ").
 	FlaskTemplate = DumpOptions{SortKeys: true, ItemSep: ", ", KeySep: ": ", EnsureASCII: true}
 )
 
@@ -562,7 +559,7 @@ func Loads(data []byte) (any, error) {
 	data, nonFinite := substituteNonFinite(data)
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	v, err := decodeValue(dec, nonFinite)
+	v, err := decodeValue(dec, nonFinite, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -572,7 +569,15 @@ func Loads(data []byte) (any, error) {
 	return v, nil
 }
 
-func decodeValue(dec *json.Decoder, nonFinite bool) (any, error) {
+// maxDecodeDepth bounds nesting: each level is a recursive call, and a body of
+// a few MB of "[" would otherwise grow the stack until the process dies - a
+// fatal error recover() cannot catch. Real documents nest a handful deep.
+const maxDecodeDepth = 512
+
+func decodeValue(dec *json.Decoder, nonFinite bool, depth int) (any, error) {
+	if depth > maxDecodeDepth {
+		return nil, fmt.Errorf("pyval: JSON nested deeper than %d levels", maxDecodeDepth)
+	}
 	tok, err := dec.Token()
 	if err != nil {
 		return nil, err
@@ -587,7 +592,7 @@ func decodeValue(dec *json.Decoder, nonFinite bool) (any, error) {
 				if err != nil {
 					return nil, err
 				}
-				val, err := decodeValue(dec, nonFinite)
+				val, err := decodeValue(dec, nonFinite, depth+1)
 				if err != nil {
 					return nil, err
 				}
@@ -600,7 +605,7 @@ func decodeValue(dec *json.Decoder, nonFinite bool) (any, error) {
 		case '[':
 			list := []any{}
 			for dec.More() {
-				val, err := decodeValue(dec, nonFinite)
+				val, err := decodeValue(dec, nonFinite, depth+1)
 				if err != nil {
 					return nil, err
 				}
@@ -624,11 +629,11 @@ func decodeValue(dec *json.Decoder, nonFinite bool) (any, error) {
 	}
 }
 
-// Python's json.loads also accepts the literals NaN, Infinity and -Infinity
-// (what json.dumps writes for non-finite floats); encoding/json does not. They
-// are swapped, outside strings, for number literals nothing real writes, and
-// swapped back to floats as they are decoded - so a request body carrying
-// Infinity parses the way Flask parses it instead of being dropped whole.
+// Loads also accepts the literals NaN, Infinity and -Infinity (what Dumps
+// writes for non-finite floats); encoding/json does not. They are swapped,
+// outside strings, for number literals nothing real writes, and swapped back
+// to floats as they are decoded - so a request body carrying Infinity parses
+// instead of being rejected whole.
 var nonFiniteSentinels = map[string]any{
 	"0e+7777777771":  math.NaN(),
 	"0e+7777777772":  math.Inf(1),
@@ -676,9 +681,9 @@ func substituteNonFinite(data []byte) ([]byte, bool) {
 
 // ToGeneric converts any Go value (typically a struct) into the value model
 // through encoding/json. Integral numbers come back as int64, so a Go
-// float field holding 80.0 comes back as the int 80 - use it for JSON
-// responses, whose numbers the parity differ compares by value, and never
-// for data a template prints.
+// float field holding 80.0 comes back as the int 80 - fine for JSON
+// responses, whose consumers read numbers by value, but never use it for
+// data a template prints.
 func ToGeneric(v any) (any, error) {
 	raw, err := Marshal(v)
 	if err != nil {

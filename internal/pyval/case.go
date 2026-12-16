@@ -9,9 +9,9 @@ import (
 
 // Lower is Python's str.lower(): the full Unicode lowercase mapping,
 // context-sensitive final sigma included. strings.ToLower is a per-rune
-// simple mapping, so it turns "İ" into "i" where Python writes "i̇" (i plus
-// U+0307) - found by the parity differ on a real player name on the Players
-// and Overwatch pages, which lower-case names into data-name attributes.
+// simple mapping, so it turns "İ" into "i" where this writes "i̇" (i plus
+// U+0307). The Players and Overwatch pages lower-case player names into
+// data-name attributes with it.
 func Lower(s string) string {
 	return cases.Lower(language.Und).String(s)
 }

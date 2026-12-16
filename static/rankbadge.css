@@ -23,7 +23,7 @@
  * Loaded for every page by templates/_shell.html, ahead of each page's own
  * {% block head %}, so a page can still override. The tier colours are the
  * in-game Premier rating bands and are mirrored server-side by internal/webserver's
- * _ow_band_tier() (which colours rank *ranges* for the Overwatch dashboard)
+ * owBandTier() (which colours rank *ranges* for the Overwatch dashboard)
  * and client-side by MatchHeroLogic.premierTier() (which picks the class).
  */
 

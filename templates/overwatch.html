@@ -20,8 +20,7 @@
 
     /* Text colour: content text uses --text (same as the Settings page).
        --dim/--dimmer are the shell's secondary/tertiary TEXT colours and are
-       now above WCAG AA (7.6:1 / 4.7:1 - they used to be ~2:1, which is why
-       this page pinned everything to --text); they carry the uppercase
+       above WCAG AA (7.6:1 / 4.7:1); they carry the uppercase
        micro-labels (column heads, panel titles) and empty placeholders. */
     main { padding: 16px 24px 40px; }
     .dash-grid { display: grid; grid-template-columns: minmax(0, 1fr) 350px; gap: 18px; align-items: start; }
@@ -84,6 +83,10 @@
     .lbl-chip.suspicious   { color: #f0b429;     border-color: rgba(240,180,41,.6);  background: rgba(240,180,41,.12); }
     .lbl-chip.clean        { color: var(--win);  border-color: rgba(61,220,132,.6);  background: rgba(61,220,132,.12); }
     .lbl-chip.professional { color: #64b4ff;     border-color: rgba(100,180,255,.6); background: rgba(100,180,255,.12); }
+    .lbl-chip.banned       { color: var(--loss); border-color: rgba(255,68,85,.6);   background: transparent; border-style: dashed; margin-left: 4px; }
+    .ban-key { width: 100%; box-sizing: border-box; margin: 6px 0; font-family: var(--font-mono); font-size: 11px;
+               background: var(--bg); color: var(--text); border: 1px solid var(--border); padding: 5px 6px; }
+    .ban-key:focus { outline: none; border-color: var(--accent); }
 
     /* Persistent-indicator pills */
     .pers-pill { font-family: var(--font-ui); font-size: 11px; padding: 1px 6px;
@@ -215,9 +218,10 @@
                     <th class="sortable num c-matches" data-sort="matches">Matches<span class="arrow"></span></th>
                     <th class="sortable num c-kills" data-sort="kills">Kills<span class="arrow"></span></th>
                     <th>Peak</th>
+                    <th title="Cross-match level: the per-match level's test applied to the player's whole history (≥2 scored matches), judged against typical players' histories">Cross</th>
                     <th class="sortable num" data-sort="high" title="Matches at HIGH - REVIEW">H<span class="arrow"></span></th>
                     <th class="sortable num" data-sort="elev" title="Matches at ELEVATED">E<span class="arrow"></span></th>
-                    <th title="Indicators ≥99th percentile in ≥2 matches (with ≥15 kills each)">Persistent indicators</th>
+                    <th title="Indicators whose average over the player's matches (≥2, ≥15 kills each) sits past what typical players' averages reach">Persistent indicators</th>
                     <th class="sortable num c-zmean" data-sort="zmean" title="Mean composite suspicious z across matches">Z̄<span class="arrow"></span></th>
                     <th class="sortable num" data-sort="zmax" title="Max composite suspicious z">Zmax<span class="arrow"></span></th>
                     <th class="sortable num" data-sort="priority">Priority<span class="arrow">▼</span></th>
@@ -230,18 +234,19 @@
                     data-high="{{ s.n_high }}" data-elev="{{ s.n_elevated }}"
                     data-zmean="{{ s.z_mean }}" data-zmax="{{ s.z_max }}"
                     data-priority="{{ s.priority }}"
-                    data-flagged="{{ 1 if (s.n_high or s.n_elevated or s.persistent) else 0 }}">
+                    data-flagged="{{ 1 if (s.n_high or s.n_elevated or s.persistent or (s.cross and s.cross.level != 'low')) else 0 }}">
                     <td class="mono" style="color:var(--dim)">▸</td>
                     <td class="pname" title="{{ s.name }}">{{ s.name }}</td>
-                    <td>{% if s.label %}<span class="lbl-chip {{ s.label }}">{{ s.label }}</span>{% else %}<span class="mono dimcell">-</span>{% endif %}</td>
+                    <td>{% if s.label %}<span class="lbl-chip {{ s.label }}">{{ s.label }}</span>{% elif not s.ban %}<span class="mono dimcell">-</span>{% endif %}{% if s.ban %}<span class="lbl-chip banned" title="Steam reports {{ s.ban.vac }} VAC and {{ s.ban.game }} game ban(s); kept out of the clean baseline">banned</span>{% endif %}</td>
                     <td class="band-cell c-band {{ s.band_tier }}" title="Rank band - Premier tiers use the in-game rating colours">{{ s.band_label }}</td>
                     <td class="num mono c-matches">{{ s.matches }}</td>
                     <td class="num mono c-kills">{{ s.kills }}</td>
                     <td><span class="ow-level {{ s.peak_level }}">{{ {'high':'HIGH','elevated':'ELEV','low':'LOW','insufficient':'N/A','verified_pro':'PRO'}.get(s.peak_level, s.peak_level) }}</span></td>
+                    <td>{% if s.cross %}<span class="ow-level {{ s.cross.level }}" title="Over {{ s.cross.m }} matches: chance a clean player's history looks this suspicious {{ s.cross.p }} (composite average {{ s.cross.z }} SD past typical {{ s.cross.m }}-match averages; corroborating indicator families: {{ s.cross.families }})">{{ {'high':'HIGH','elevated':'ELEV','low':'LOW'}.get(s.cross.level, s.cross.level) }}</span>{% else %}<span class="mono dimcell" title="Needs at least 2 scored matches">-</span>{% endif %}</td>
                     <td class="num mono {% if s.n_high %}n-high{% else %}dimcell{% endif %}">{{ s.n_high or '·' }}</td>
                     <td class="num mono {% if s.n_elevated %}n-elev{% else %}dimcell{% endif %}">{{ s.n_elevated or '·' }}</td>
                     <td>
-                        {%- for f in s.persistent[:3] %}<span class="pers-pill" title="flagged (p ≤ 0.01) in {{ f.n }} of {{ f.of }} matches where it was measured - chance for a clean player: {{ f.p }}">{{ f.label }} ×{{ f.n }}/{{ f.of }}</span>{% endfor -%}
+                        {%- for f in s.persistent[:3] %}<span class="pers-pill" title="average over {{ f.of }} matches sits {{ f.z }} SD past what typical players' {{ f.of }}-match averages reach ({{ f.icc }} of this indicator is stable personal style) - chance for a clean player: {{ f.p }}">{{ f.label }} · {{ f.of }}m</span>{% endfor -%}
                         {%- if s.persistent|length > 3 %}<span class="pers-more">+{{ s.persistent|length - 3 }} more</span>{% endif -%}
                         {%- if not s.persistent %}<span class="mono dimcell">-</span>{% endif -%}
                     </td>
@@ -250,14 +255,14 @@
                     <td class="num mono dimcell">{{ '%.0f'|format(s.priority) }}</td>
                 </tr>
                 <tr class="expand" data-sid="{{ s.steam_id }}" style="display:none">
-                    <td colspan="13"><div class="scard-host"><span class="mono" style="color:var(--text);padding:14px 38px;display:block">Loading…</span></div></td>
+                    <td colspan="14"><div class="scard-host"><span class="mono" style="color:var(--text);padding:14px 38px;display:block">Loading…</span></div></td>
                 </tr>
                 {% endfor %}
             </tbody>
         </table>
     </div>
     <div class="empty-state" id="no-results" style="display:none"><span class="big">NO PLAYERS</span><p>No players match the filter</p></div>
-    <p class="footnote">Priority ranks cross-match <b>persistence</b> (the same indicator flagged at p ≤ 0.01 in more of the player's matches than a clean player reaches 95% of the time, corrected for how many indicators could have persisted) above one-off spikes, then per-match HIGH/ELEVATED counts and anomaly magnitude. Everything here is <b>evidence for review, never a verdict</b> - legit players hit outliers too, and soft-cheat signal only becomes meaningful when aggregated over many matches (~70+ kills). Labeled professionals and pro matches are pinned to priority 0. Expand a row for pooled cross-match evidence (own-history confidence interval) on each persistent indicator.</p>
+    <p class="footnote"><b>Cross</b> is the cross-match level: the same test as a match's level (best indicator family plus the combined score, held to the same false-alarm rates), applied to the player's average over all their scored matches and judged against what typical players' averages over as many matches reach - so a stable personal style does not count as evidence just for being seen often. It needs at least 2 scored matches, and weighs into priority like two (HIGH) or one (ELEV) persistent indicators. Priority ranks cross-match <b>persistence</b> (an indicator whose average over the player's matches sits beyond what 95% of typical players' averages over as many matches reach - allowing for how much of each indicator is stable personal style, and corrected for how many indicators could have persisted) above one-off spikes, then per-match HIGH/ELEVATED counts and anomaly magnitude. Everything here is <b>evidence for review, never a verdict</b> - legit players hit outliers too, and soft-cheat signal only becomes meaningful when aggregated over many matches (~70+ kills). Labeled professionals and pro matches are pinned to priority 0. Expand a row for pooled cross-match evidence (own-history confidence interval) on each persistent indicator.</p>
 </div>
 
 <div>
@@ -284,6 +289,21 @@
             </div>
             {% endif %}
             <div class="panel-note">Label changes from this page update labels.json immediately; each match re-scores against the adjusted baselines the next time its Overwatch tab recomputes.</div>
+        </div>
+    </div>
+
+    <div class="panel">
+        <h3>Moment verdicts</h3>
+        <div class="panel-body">
+            <div class="mono" id="mv-state" style="color:var(--text);font-size:11px">Reading verdicts…</div>
+            <div class="blist" id="mv-table" hidden></div>
+            <div class="panel-note">
+                Your <b style="color:var(--text)">Cheat / Legit / Unsure</b> on a match's flagged moments.
+                <b style="color:var(--text)">Precision</b> is the share judged cheat among cheat + legit, with its 95% interval.
+                <b style="color:var(--text)">Rank ×</b> is how much that reason's moments are currently moved up or down
+                the flagged-moments list. It is pulled toward 1 until a reason has about 10 verdicts of its own.
+                Verdicts only reorder moments. They never change a level or a percentile, and Unsure is never used as a label.
+            </div>
         </div>
     </div>
 
@@ -340,6 +360,31 @@
                 caches and stops there. Percentiles and utility Quality scores read "no opinion" until each match is
                 recomputed, which happens lazily as its tab is opened. Labels and the pro-match flag are never touched
                 by either button.
+            </div>
+        </div>
+    </div>
+
+    <div class="panel">
+        <h3>Ban status</h3>
+        <div class="panel-body">
+            <div class="bl-state mono" id="ban-state">Reading ban status…</div>
+            <input type="password" class="ban-key" id="ban-key" placeholder="Steam Web API key (32 characters)" autocomplete="off" spellcheck="false">
+            <div class="bl-actions">
+                <button class="btn-ghost" id="ban-save">Save key</button>
+                <button class="btn" id="ban-check">Check ban status</button>
+            </div>
+            <div class="bl-log mono" id="ban-log" hidden></div>
+            <div class="panel-note">
+                Asks Valve's Steam Web API, with <b style="color:var(--text)">your own key</b>
+                (steamcommunity.com/dev/apikey), whether any player in an analyzed match has a VAC or game ban.
+                This is the only thing the app sends off your machine for analysis - the SteamIDs only, to
+                api.steampowered.com, and only when you press the button. The key stays in your data folder.
+            </div>
+            <div class="panel-note">
+                A banned account with no label of yours is kept out of the clean baseline. A ban dated
+                <b style="color:var(--text)">after</b> a match makes that player-match a real positive for
+                validating the suspicion level - the labelled data it has never had. Clear &amp; rebuild
+                afterwards to re-score every match without them.
             </div>
         </div>
     </div>
@@ -451,34 +496,37 @@ function buildCard(p) {
         const icons = {clean: '✓ Clean', suspicious: '? Suspicious', cheater: '✗ Cheater', professional: '★ Pro'};
         return `<button class="ow-lbl-btn${active}" data-val="${v}">${icons[v]}</button>`;
     }).join('');
-    // Pooled evidence: for each persistent (≥2-match) indicator, this
-    // player's own value re-estimated from every *other* analyzed match
-    // they appear in - a tight pooled CI over many matches is stronger
-    // corroboration than a single-match flag alone. Cached inside each
-    // match's analysis (internal/analysis/overwatch), just read here.
-    const pooledRows = (p.persistent || []).filter(f => f.pooled).map(f => {
-        const pl = f.pooled;
+    // Persistent indicators: the player's average suspicion z over every
+    // match the indicator was scored in, against what typical players'
+    // averages over as many matches reach (random effects - the dashboard
+    // build's owPersistenceFor). "Style share" is how much of the indicator
+    // is the player rather than the match across everyone: the larger it is,
+    // the further an average must sit before it counts. The raw-value CI is
+    // the latest cached pooled read, when one exists.
+    const pooledRows = (p.persistent || []).map(f => {
+        const pl = f.pooled || {};
         const ciTxt = pl.ci ? `[${pl.ci[0]}–${pl.ci[1]}]` : '-';
-        const pctTxt = pl.percentile != null ? pl.percentile.toFixed(1) + 'th' : '-';
         return `<tr>
             <td>${esc(f.label)}</td>
-            <td style="text-align:right">${f.n}</td>
-            <td style="text-align:right">${pl.n_matches}</td>
-            <td style="text-align:right">${pl.n_pool}</td>
-            <td style="text-align:right">${pctTxt}</td>
+            <td style="text-align:right">${f.of}</td>
+            <td style="text-align:right">${f.n || '·'}</td>
+            <td style="text-align:right">${f.z}</td>
+            <td style="text-align:right">${Math.round(100 * f.icc)}%</td>
+            <td style="text-align:right">${f.p}</td>
             <td class="mono" style="text-align:right;font-size:10px;color:var(--text)">${ciTxt}</td>
         </tr>`;
     }).join('');
     const pooledSection = pooledRows ? `
-        <div class="ow-group-title" style="margin-top:10px">Pooled evidence (own history, excludes each flagged match)</div>
+        <div class="ow-group-title" style="margin-top:10px">Persistent indicators (own history against typical players' histories)</div>
         <table class="mtable">
-            <tr><th>Indicator</th><th style="text-align:right">Flagged in</th><th style="text-align:right">Pooled over</th><th style="text-align:right">Events</th><th style="text-align:right">Pooled %ile</th><th style="text-align:right">95% CI</th></tr>
+            <tr><th>Indicator</th><th style="text-align:right">Matches</th><th style="text-align:right">p ≤ 0.01 in</th><th style="text-align:right">Avg z (SD)</th><th style="text-align:right">Style share</th><th style="text-align:right">p (clean)</th><th style="text-align:right">95% CI</th></tr>
             ${pooledRows}
         </table>` : '';
     return `<div class="scard">
         <div class="scard-head">
             <a class="steam" href="https://steamcommunity.com/profiles/${esc(p.steam_id)}" target="_blank" rel="noopener">${esc(p.steam_id)} ↗</a>
             <span class="mono card-band" style="font-size:11px"><span class="${p.band_tier || ''}">${esc(p.band_label)}</span> · ${p.matches} matches · ${p.kills} kills</span>
+            ${p.cross ? `<span class="mono" style="font-size:11px" title="cross-match level over ${p.cross.m} matches">cross <span class="ow-level ${esc(p.cross.level)}">${esc(p.cross.level.toUpperCase())}</span> p ${p.cross.p} · family p ${p.cross.p_family} · combined p ${p.cross.p_composite} · style share ${Math.round(100 * p.cross.icc)}%</span>` : ''}
             <span style="flex:1"></span>
             ${lblBtns}
             <span class="lbl-note">applies at each match's next re-score</span>
@@ -738,6 +786,103 @@ apply();
     btnRebuild.addEventListener('click', () => run(true));
     btnClear.addEventListener('click', () => run(false));
     refresh();
+})();
+
+/* ── Ban status ─────────────────────────────────────────────────────────
+   internal/webserver/steambans.go. The key is write-only from here: GET
+   says whether one is set, never what it is.                              */
+(function () {
+    const stateEl = document.getElementById('ban-state');
+    const keyEl = document.getElementById('ban-key');
+    const logEl = document.getElementById('ban-log');
+    const btnSave = document.getElementById('ban-save');
+    const btnCheck = document.getElementById('ban-check');
+    if (!stateEl || !keyEl || !btnSave || !btnCheck) return;
+
+    function render(d) {
+        if (!d) { stateEl.textContent = 'Ban status unavailable.'; return; }
+        let html = d.key_set ? 'API key: <b class="bl-num">set</b>' : 'API key: not set';
+        if (d.checked) {
+            const when = d.last_checked ? new Date(d.last_checked * 1000).toLocaleDateString() : '-';
+            html += '<br>Checked <b class="bl-num">' + FmtLogic.num(d.checked) + '</b> accounts · ' +
+                '<b class="bl-num">' + FmtLogic.num(d.banned) + '</b> banned · last ' + when + '.';
+        }
+        stateEl.innerHTML = html;
+        btnCheck.disabled = !d.key_set;
+    }
+    function log(lines, isError) {
+        logEl.hidden = false;
+        logEl.classList.toggle('err', !!isError);
+        logEl.textContent = lines.join('\n');
+    }
+    function post(url, body) {
+        return fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        }).then(r => r.json().then(d => ({ ok: r.ok, d })));
+    }
+    fetch('/overwatch/bans').then(r => r.json()).then(render).catch(() => render(null));
+
+    btnSave.addEventListener('click', () => {
+        post('/overwatch/bans/key', { key: keyEl.value.trim() }).then(({ ok, d }) => {
+            if (!ok) { log([String((d && d.error) || 'Refused.')], true); return; }
+            keyEl.value = '';
+            log([d.key_set ? 'Key saved.' : 'Key removed.'], false);
+            render(d);
+        }).catch(err => log(['Request failed: ' + err], true));
+    });
+    btnCheck.addEventListener('click', () => {
+        if (!confirm('Send the SteamIDs of every analyzed player to the Steam Web API to read their ban status?')) return;
+        btnCheck.disabled = true;
+        log(['Asking Steam…'], false);
+        post('/overwatch/bans/check').then(({ ok, d }) => {
+            btnCheck.disabled = false;
+            if (!ok) { log([String((d && d.error) || 'Check failed.')], true); return; }
+            const lines = ['Asked about ' + d.asked + ' accounts, ' + d.answered + ' answered; ' +
+                d.banned + ' banned in total.'];
+            if (d.warning) lines.push(d.warning);
+            if (d.message) lines.push(d.message);
+            log(lines, !!d.warning);
+            render(d);
+        }).catch(err => { btnCheck.disabled = false; log(['Request failed: ' + err], true); });
+    });
+})();
+
+// ── Moment verdicts: the precision report (internal/webserver/momentverdicts.go) ──
+(function () {
+    const stateEl = document.getElementById('mv-state');
+    const tableEl = document.getElementById('mv-table');
+    if (!stateEl || !tableEl) return;
+    const REASON = { smoke: 'Through smoke', wallbang: 'Wallbang', flashed: 'While flashed',
+                     noscope: 'Noscope', flick: 'Top-5% flick', model: 'Kill model', track: 'Occluded tracking' };
+    const pct = v => v == null ? '-' : Math.round(v * 100) + '%';
+    const hdr = t => `<td class="bnum" style="font-size:9px;text-transform:uppercase">${t}</td>`;
+    function rowHtml(r, label) {
+        const ci = r.lo != null ? ` <span style="color:var(--dimmer)">${pct(r.lo)}-${pct(r.hi)}</span>` : '';
+        return `<tr><td class="bband">${esc(label)}</td><td class="bnum">${r.cheat}</td><td class="bnum">${r.legit}</td>`
+            + `<td class="bnum">${r.unsure}</td><td class="bnum">${pct(r.precision)}${ci}</td>`
+            + `<td class="bnum">${r.factor != null ? '×' + r.factor.toFixed(2) : '-'}</td></tr>`;
+    }
+    fetch('/overwatch/moment-verdicts').then(r => r.json()).then(d => {
+        if (!d || !d.ok || !d.total) {
+            stateEl.textContent = 'No verdicts yet. Judge flagged moments on a match\'s Overwatch tab.';
+            return;
+        }
+        stateEl.textContent = `${d.total} moment(s) judged · overall precision ${pct(d.all.precision)}.`;
+        const head = `<tr><td class="bband" style="color:var(--dim);font-size:9px;text-transform:uppercase">Reason</td>`
+            + hdr('Cheat') + hdr('Legit') + hdr('Unsure') + hdr('Precision') + hdr('Rank ×') + '</tr>';
+        let html = '<table class="btable">' + head
+            + d.reasons.map(r => rowHtml(r, REASON[r.reason] || r.reason)).join('') + '</table>';
+        const model = (d.model_buckets || []).filter(b => b.cheat + b.legit + b.unsure > 0);
+        if (model.length) {
+            html += '<div class="panel-note" style="margin-top:10px">Kill-model moments by model probability. A low precision in the lowest bucket means the model\'s threshold sits too low on your matches:</div>'
+                + '<table class="btable">' + head.replace('Reason', 'Model prob')
+                + model.map(b => rowHtml(b, b.reason)).join('') + '</table>';
+        }
+        tableEl.innerHTML = html;
+        tableEl.hidden = false;
+    }).catch(() => { stateEl.textContent = 'Could not read verdicts.'; });
 })();
 </script>
 {% endblock %}

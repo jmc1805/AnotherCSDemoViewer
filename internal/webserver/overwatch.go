@@ -17,12 +17,18 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/analysis/overwatch"
 	"github.com/cs2viewer/demoinfocs/internal/analysis/utilityrating"
 	"github.com/cs2viewer/demoinfocs/internal/cliprecord"
+	"github.com/cs2viewer/demoinfocs/internal/demofile"
 	"github.com/cs2viewer/demoinfocs/internal/jsonio"
 	"github.com/cs2viewer/demoinfocs/internal/procutil"
 	"github.com/cs2viewer/demoinfocs/internal/pyval"
+	"github.com/cs2viewer/demoinfocs/internal/stats"
+	"github.com/cs2viewer/demoinfocs/internal/steambans"
 )
 
-// overwatchLabels converts labels.json into the analysis package's shape.
+// overwatchLabels converts labels.json into the analysis package's shape,
+// plus "banned" for every player ban_status.json records a VAC or game ban
+// for who has no manual label (internal/steambans) - a manual label always
+// wins, so the user can still mark a banned account "clean".
 func (s *Server) overwatchLabels(labels *pyval.Dict) map[string]overwatch.LabelInfo {
 	out := map[string]overwatch.LabelInfo{}
 	for _, sid := range labels.Keys() {
@@ -30,6 +36,13 @@ func (s *Server) overwatchLabels(labels *pyval.Dict) map[string]overwatch.LabelI
 		if d, ok := v.(*pyval.Dict); ok {
 			l, _ := d.GetOr("label", nil).(string)
 			out[sid] = overwatch.LabelInfo{Label: l}
+		}
+	}
+	if bans, err := steambans.Load(s.banStatusPath()); err == nil {
+		for sid, info := range bans {
+			if _, manual := out[sid]; !manual && info.Banned() {
+				out[sid] = overwatch.LabelInfo{Label: steambans.Label}
+			}
 		}
 	}
 	return out
@@ -52,30 +65,63 @@ func (s *Server) matchArg(w http.ResponseWriter, r *http.Request) (string, strin
 	return match, id, true
 }
 
-// demoPathFor is `demo_map.get(match)` joined into demos/, "" when unknown
-// or missing on disk.
+// demoPathFor is the match's demo_map entry joined into demos/ and resolved to
+// the file on disk - "x.dem" or, once compressed, "x.dem.zst" (see
+// internal/demofile) - or "" when unknown or missing. The parser and the
+// Overwatch extractor read either; CS2 needs demofile.Materialize first.
 func (s *Server) demoPathFor(match string) string {
 	v, _ := s.loadDemoMap().Get(match)
 	if !pyval.Truthy(v) {
 		return ""
 	}
-	p := filepath.Join(s.cfg.DemosDir, pyval.Str(v))
-	if !isRegularFile(p) {
-		return ""
-	}
-	return p
+	return demofile.Resolve(filepath.Join(s.cfg.DemosDir, pyval.Str(v)))
 }
 
 // runOverwatchExtractor runs the 2nd-pass extractor into overwatch_raw/ and
 // compresses its output - the shared body of /overwatch and the post-upload
 // background hook.
 func (s *Server) runOverwatchExtractor(matchID, demoPath string) error {
+	s.owRunsMu.Lock()
+	if run, ok := s.owRuns[matchID]; ok {
+		s.owRunsMu.Unlock()
+		<-run.done
+		return run.err
+	}
+	if s.owRuns == nil {
+		s.owRuns = map[string]*owRun{}
+	}
+	run := &owRun{done: make(chan struct{})}
+	s.owRuns[matchID] = run
+	s.owRunsMu.Unlock()
+
+	owSlots <- struct{}{}
+	run.err = s.extractOverwatch(matchID, demoPath)
+	<-owSlots
+
+	s.owRunsMu.Lock()
+	delete(s.owRuns, matchID)
+	s.owRunsMu.Unlock()
+	close(run.done)
+	return run.err
+}
+
+// owRun is one Overwatch extraction; done closes when err is set.
+type owRun struct {
+	done chan struct{}
+	err  error
+}
+
+// owSlots bounds concurrent extractions: each holds a whole demo's entity
+// state, and GET /overwatch?refresh=1 can be asked for any number of matches.
+var owSlots = make(chan struct{}, 2)
+
+func (s *Server) extractOverwatch(matchID, demoPath string) error {
 	rawPath := filepath.Join(s.cfg.OverwatchRawDir, matchID+".json")
 	if err := os.MkdirAll(s.cfg.OverwatchRawDir, 0o755); err != nil {
 		return err
 	}
-	tmpRaw := rawPath + ".tmp"
-	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Second)
+	tmpRaw := rawPath + "." + newJobID() + ".tmp"
+	ctx, cancel := context.WithTimeout(s.baseCtx, 600*time.Second)
 	defer cancel()
 	// The map and zone dirs turn a teammate's cue into the callout zone it
 	// would be called as (cmd/overwatch/teaminfo.go); without them the
@@ -138,7 +184,10 @@ func (s *Server) handleOverwatch(w http.ResponseWriter, r *http.Request, _ map[s
 				s.cfg.BinaryMissingHint()+" Then reload this tab.")
 			return
 		}
-		if err := s.runOverwatchExtractor(matchID, demo); err != nil {
+		release := s.holdDemo(demo)
+		err := s.runOverwatchExtractor(matchID, demo)
+		release()
+		if err != nil {
 			s.jsonError(w, http.StatusInternalServerError, "Extraction failed: "+err.Error())
 			return
 		}
@@ -152,6 +201,10 @@ func (s *Server) handleOverwatch(w http.ResponseWriter, r *http.Request, _ map[s
 		s.jsonError(w, http.StatusInternalServerError, "Analysis failed: "+err.Error())
 		return
 	}
+	// Re-rank by the user's moment verdicts. Display only: the cached result
+	// on disk is untouched, and so is every number the level is read from.
+	verdicts := s.loadMomentVerdicts()
+	applyMomentVerdicts(result, matchID, verdicts)
 	out, ok := toGeneric(result).(*pyval.Dict)
 	if !ok {
 		s.jsonError(w, http.StatusInternalServerError, "Analysis failed: result did not encode")
@@ -169,11 +222,19 @@ func (s *Server) handleOverwatch(w http.ResponseWriter, r *http.Request, _ map[s
 		} else {
 			p.Set("player_label", nil)
 		}
+		p.Delete("moment_pool")
 		moments, _ := p.GetOr("moments", []any{}).([]any)
 		for _, mv := range moments {
 			m, ok := mv.(*pyval.Dict)
 			if !ok {
 				continue
+			}
+			m.Set("verdict", nil)
+			if tk, ok := pyval.AsInt(m.GetOr("tick", nil)); ok {
+				key := momentVerdictKey(matchID, pyval.Str(p.GetOr("steam_id", "")), pyval.Str(m.GetOr("kind", "")), int(tk))
+				if v, ok := verdicts[key]; ok {
+					m.Set("verdict", v.Verdict)
+				}
 			}
 			m.Set("clip_url", nil)
 			m.Set("clip_short", nil)
@@ -249,10 +310,7 @@ func (s *Server) handleOverwatchLabel(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	if match != "" && strings.HasSuffix(match, ".json") {
-		cache := filepath.Join(s.cfg.ProcessedDir, strings.TrimSuffix(match, ".json")+".overwatch.json")
-		if isRegularFile(cache) {
-			_ = os.Remove(cache)
-		}
+		s.rescoreOverwatch(strings.TrimSuffix(match, ".json"))
 	}
 	s.writeJSON(w, http.StatusOK, pyval.NewDict("ok", true, "steam_id", steamID, "label", label))
 }
@@ -284,18 +342,34 @@ func (s *Server) handleOverwatchMatchLabel(w http.ResponseWriter, r *http.Reques
 		s.fail(w, r, err)
 		return
 	}
-	if cache := filepath.Join(s.cfg.ProcessedDir, matchID+".overwatch.json"); isRegularFile(cache) {
-		_ = os.Remove(cache)
-	}
+	s.rescoreOverwatch(matchID)
 	s.writeJSON(w, http.StatusOK, pyval.NewDict("ok", true, "match", matchID, "is_pro_match", isPro))
+}
+
+// rescoreOverwatch re-runs one match's analysis against the current labels and
+// pro flags, rewriting its .overwatch.json in place (~1 s, no demo read).
+// Deleting the cache instead would drop the match out of the Overwatch
+// dashboard and the match list, which read only the caches, until its
+// Overwatch tab was opened again. With no raw extract to re-score from, the
+// old cache is kept - deleting it would hide the match for good when the demo
+// is gone too. Re-analysis is safe for the pools: UpdateMatch is idempotent
+// per match.
+func (s *Server) rescoreOverwatch(matchID string) {
+	if jsonio.Resolve(filepath.Join(s.cfg.OverwatchRawDir, matchID+".json")) == "" {
+		return
+	}
+	if _, err := overwatch.Analyze(matchID, s.cfg.ProcessedDir, s.cfg.OverwatchRawDir,
+		s.cfg.AnalysisDataDir, true, s.overwatchLabels(s.loadLabels()), s.loadProMatches()); err != nil {
+		return
+	}
+	s.updateMatchIndex(matchID + ".json")
 }
 
 // ── Overwatch dashboard ──────────────────────────────────────────────────
 //
 // A pure reader of the per-match .overwatch.json caches: it never runs an
-// analysis. Everything here works on the caches as JSON values (pyval), the
-// way app.py reads them, so a cache written by either server reads the
-// same.
+// analysis. Everything here works on the caches as JSON values (pyval), so
+// fields a reader does not know about pass through untouched.
 
 const (
 	owMinKillsDefault = 15 // mirrors overwatch.MinKillsForFlags
@@ -363,7 +437,7 @@ func (s *Server) owDashboardFingerprint() string {
 	for _, name := range readDirNamesOrNil(s.cfg.ProcessedDir) {
 		if strings.HasSuffix(name, ".overwatch.json") {
 			if info, err := os.Stat(filepath.Join(s.cfg.ProcessedDir, name)); err == nil {
-				parts = append(parts, name+"\x00"+itoa64(info.ModTime().Unix()))
+				parts = append(parts, name+"\x00"+itoa64(info.ModTime().UnixNano()))
 			}
 		}
 	}
@@ -372,7 +446,7 @@ func (s *Server) owDashboardFingerprint() string {
 		filepath.Join(s.cfg.AnalysisDataDir, "cheater_baselines.json")} {
 		mt := int64(0)
 		if info, err := os.Stat(p); err == nil {
-			mt = info.ModTime().Unix()
+			mt = info.ModTime().UnixNano()
 		}
 		parts = append(parts, filepath.Base(p)+"\x00"+itoa64(mt))
 	}
@@ -381,7 +455,8 @@ func (s *Server) owDashboardFingerprint() string {
 	return strings.Join(parts, "\x01")
 }
 
-// pyRound2 is Python's round(v, 2) that keeps an int an int.
+// pyRound rounds a JSON number to n places (ties to even); an int stays an
+// int.
 func pyRound(v any, n int) any {
 	if f, ok := v.(float64); ok {
 		return pyval.Round(f, n)
@@ -447,43 +522,87 @@ type owPlayerAgg struct {
 	zSum                 float64
 	zMax                 any
 	feat99               orderedCounts[*pyval.Dict]
-	// featSeen counts, per feature, the matches where it was scorable at all -
-	// the denominator persistence is judged against.
+	// featSeen counts, per feature, the matches where it was scorable at all;
+	// featZ holds the suspicion z of each of those matches (pro matches
+	// aside) - what the random-effects persistence test reads.
 	featSeen map[string]int64
+	featZ    map[string][]float64
+	featLbl  map[string]string
+	// compZ holds composite_z_shrunk (the Stouffer half of p_null) of every
+	// non-pro match where the player had a level - what the cross-match
+	// level (overwatch.CrossModels.Judge) reads.
+	compZ []float64
 }
 
 // owFlagP is overwatch.FlagP: a feature is "flagged" in a match when its
-// p-value is at or below it (a cache written before Schema 6 has no p, and
-// falls back to the old >=99th-percentile test).
+// p-value is at or below it (a cache with no p falls back to a
+// >=99th-percentile test).
 const owFlagP = overwatch.FlagP
 
 // owPersistP is the false-positive rate the persistence rule is held to:
-// the chance that a clean player shows SOME feature flagged this often.
+// the chance that a clean player shows SOME feature this persistently.
 const owPersistP = 0.05
 
-// binomTail is P(X >= k) for X ~ Binomial(n, p).
-func binomTail(k, n int64, p float64) float64 {
-	if k <= 0 {
-		return 1
+// owFeatureZ is a scored feature row's per-match suspicion z: the cached "z"
+// (Schema 8), else the z of its p (Schema 6-7 caches carry only p).
+func owFeatureZ(feat *pyval.Dict) (float64, bool) {
+	if z := feat.GetOr("z", nil); z != nil {
+		return pyNum(z), true
 	}
-	if k > n {
-		return 0
+	if p := feat.GetOr("p", nil); p != nil {
+		pp := math.Min(1-1e-15, math.Max(1e-15, pyNum(p)))
+		return math.Sqrt2 * math.Erfcinv(2*pp), true
 	}
-	// Sum the lower part and subtract: n is a match count, so tiny.
-	lower := 0.0
-	logC := 0.0 // log C(n, i)
-	for i := int64(0); i < k; i++ {
-		if i > 0 {
-			logC += math.Log(float64(n-i+1)) - math.Log(float64(i))
+	return 0, false
+}
+
+// owBanCell is a dashboard row's ban status: nil for no recorded ban, else
+// the counts and the day the last ban was issued (unix seconds).
+func owBanCell(b steambans.Info) any {
+	if !b.Banned() {
+		return nil
+	}
+	return pyval.NewDict("vac", int64(b.VACBans), "game", int64(b.GameBans), "last_ban", b.LastBanEpoch())
+}
+
+// owPersistence is one feature's cross-match evidence for one player.
+type owPersistence struct {
+	key, label string
+	m          int     // matches it was scored in
+	z, p, icc  float64 // player-level z, Sidak-corrected p, style share
+}
+
+// owPersistenceFor judges every feature the player was scored on in two or
+// more matches against the random-effects fits (see owDashboardBuild): the
+// player's mean z over m matches against Between + Within/m, one-sided,
+// Sidak-corrected for how many features were eligible. Returns those at or
+// under owPersistP, strongest first.
+func owPersistenceFor(featZ map[string][]float64, labels map[string]string, models map[string]stats.RandomEffects) []owPersistence {
+	var out []owPersistence
+	for _, p := range (overwatch.CrossModels{Feature: models}).Persistence(featZ) {
+		if p.P <= owPersistP {
+			out = append(out, owPersistence{key: p.Key, label: labels[p.Key], m: p.M, z: p.Z, p: p.P, icc: p.ICC})
 		}
-		lower += math.Exp(logC + float64(i)*math.Log(p) + float64(n-i)*math.Log1p(-p))
 	}
-	return math.Max(0, 1-lower)
+	return out
+}
+
+// owCrossCell is the suspect row's "cross" object: the cross-match level
+// and what it was read from. nil below overwatch.CrossMinMatches.
+func owCrossCell(v overwatch.CrossVerdict) any {
+	if v.Level == "insufficient" {
+		return nil
+	}
+	return pyval.NewDict("level", v.Level, "p", pyval.Round(v.P, 4),
+		"p_family", pyval.Round(v.PFamily, 4), "p_composite", pyval.Round(v.PComposite, 4),
+		"z", pyval.Round(v.Z, 2), "m", int64(v.M), "icc", pyval.Round(v.ICC, 2),
+		"families", int64(v.Families))
 }
 
 func (s *Server) owDashboardBuild() (*pyval.Dict, map[string]*pyval.Dict) {
 	labels := s.loadLabels()
 	proMatches := s.loadProMatches()
+	bans, _ := steambans.Load(s.banStatusPath())
 	var order []string
 	players := map[string]*owPlayerAgg{}
 	var analyzed []string
@@ -558,8 +677,19 @@ func (s *Server) owDashboardBuild() (*pyval.Dict, map[string]*pyval.Dict) {
 					if measured {
 						if a.featSeen == nil {
 							a.featSeen = map[string]int64{}
+							a.featZ = map[string][]float64{}
+							a.featLbl = map[string]string{}
 						}
-						a.featSeen[pyval.Str(feat.GetOr("key", ""))]++
+						fk := pyval.Str(feat.GetOr("key", ""))
+						a.featSeen[fk]++
+						if z, ok := owFeatureZ(feat); ok && !proMatches[stem] {
+							a.featZ[fk] = append(a.featZ[fk], z)
+							lbl := feat.GetOr("label", nil)
+							if !pyval.Truthy(lbl) {
+								lbl = fk
+							}
+							a.featLbl[fk] = pyval.Str(lbl)
+						}
 					}
 					if flagged {
 						label := feat.GetOr("label", nil)
@@ -568,6 +698,15 @@ func (s *Server) owDashboardBuild() (*pyval.Dict, map[string]*pyval.Dict) {
 						}
 						flags99 = append(flags99, flag{pyval.Str(feat.GetOr("key", "")), pyval.Str(label), feat.GetOr("pooled", nil)})
 					}
+				}
+			}
+			// The composite only means something where the match produced a
+			// level from it: not under min kills, not without a baseline,
+			// not a pro match. A cache written before the field existed is
+			// skipped, never read as 0.
+			if (level == "low" || level == "elevated" || level == "high") && !proMatches[stem] {
+				if cz := p.GetOr("composite_z_shrunk", nil); cz != nil {
+					a.compZ = append(a.compZ, pyNum(cz))
 				}
 			}
 			flagLabels := make([]any, len(flags99))
@@ -619,6 +758,35 @@ func (s *Server) owDashboardBuild() (*pyval.Dict, map[string]*pyval.Dict) {
 		}
 	}
 
+	// Persistence is a random-effects question (stats.FitRandomEffects): over
+	// every player not labelled cheater/suspicious/professional/banned, how
+	// much of each feature's per-match z is the player (Between) rather than
+	// the match (Within)? A player's mean z over m matches is then judged
+	// against Between + Within/m - what a typical player's m-match mean
+	// spreads by (owPersistenceFor).
+	//
+	// Not counting flags: "flagged at p <= 0.01 in k of m matches" takes a
+	// binomial tail that assumes a clean player's matches are independent
+	// draws. A stable style is not - an AWPer's flicks are high every match -
+	// so the evidence would grow with m for a style. Here a
+	// feature with a large Between is expected to persist, and only a mean
+	// beyond what styles reach counts.
+	excluded := map[string]bool{}
+	for sid, info := range s.overwatchLabels(labels) {
+		if info.Label != "" && info.Label != "clean" {
+			excluded[sid] = true
+		}
+	}
+	var ref []overwatch.CrossHistory
+	for _, sid := range order {
+		if excluded[sid] {
+			continue
+		}
+		ref = append(ref, overwatch.CrossHistory{FeatZ: players[sid].featZ, CompZ: players[sid].compZ})
+	}
+	crossModels := overwatch.FitCrossModels(ref)
+	persistModels := crossModels.Feature
+
 	var suspects []*pyval.Dict
 	byID := map[string]*pyval.Dict{}
 	for _, sid := range order {
@@ -633,48 +801,28 @@ func (s *Server) owDashboardBuild() (*pyval.Dict, map[string]*pyval.Dict) {
 		for i, k := range idx {
 			matchRows[i] = a.matches[k]
 		}
-		type pers struct {
-			d *pyval.Dict
-			n int64
-		}
-		var persistent []pers
 		onceCount := int64(0)
-		// Persistence is judged, not counted. A feature flagged at FlagP in k
-		// of the m matches where it was measured has binomial tail
-		// P(X >= k | m, FlagP), and the player was eligible to persist on
-		// len(featSeen) features, so that tail is Sidak-corrected before it is
-		// compared with owPersistP. The old rule ("the same feature >=99th in
-		// >=2 matches") fired for about a third of regular clean players
-		// over 20 matches purely by chance.
-		//
-		// Still an assumption, stated: a clean player's matches are treated as
-		// independent draws. A stable STYLE (an AWPer's flicks) is not, and
-		// persists legitimately - which is why this ranks review, not guilt.
-		nFeat := len(a.featSeen)
 		for _, k := range a.feat99.keys {
-			v := a.feat99.m[k]
-			nn := intOf(v.GetOr("n", nil))
-			seen := a.featSeen[k]
-			if seen < nn {
-				seen = nn
-			}
-			pPers := 1 - math.Pow(1-binomTail(nn, seen, owFlagP), float64(max(nFeat, 1)))
-			if nn >= 2 && pPers <= owPersistP {
-				persistent = append(persistent, pers{pyval.NewDict("key", k, "label", v.GetOr("label", nil), "n", nn,
-					"of", seen, "p", pyval.Round(pPers, 4),
-					"pooled", v.GetOr("pooled", nil)), nn})
-			}
-			if nn == 1 {
+			if intOf(a.feat99.m[k].GetOr("n", nil)) == 1 {
 				onceCount++
 			}
 		}
-		sort.SliceStable(persistent, func(i, j int) bool { return persistent[i].n > persistent[j].n })
+		persistent := owPersistenceFor(a.featZ, a.featLbl, persistModels)
+		cross := crossModels.Judge(overwatch.CrossHistory{FeatZ: a.featZ, CompZ: a.compZ})
 		persOut := make([]any, len(persistent))
-		persSum := int64(0)
 		for i, p := range persistent {
-			persOut[i] = p.d
-			persSum += p.n
+			var flagged int64
+			var pooled any
+			if v, ok := a.feat99.m[p.key]; ok {
+				flagged = intOf(v.GetOr("n", nil))
+				pooled = v.GetOr("pooled", nil)
+			}
+			persOut[i] = pyval.NewDict("key", p.key, "label", p.label, "n", flagged, "of", int64(p.m),
+				"p", pyval.Round(p.p, 4), "z", pyval.Round(p.z, 2), "icc", pyval.Round(p.icc, 2),
+				"pooled", pooled)
 		}
+		// Priority weighs each persistent feature x100.
+		persSum := int64(len(persistent))
 		peak := "low"
 		best := -1
 		for _, l := range a.levels.keys {
@@ -710,7 +858,16 @@ func (s *Server) owDashboardBuild() (*pyval.Dict, map[string]*pyval.Dict) {
 		nHigh, nElev := levelCount("high"), levelCount("elevated")
 		var priority any = 0.0
 		if !(label == "professional" || peak == "verified_pro") {
-			base := persSum*100 + nHigh*25 + nElev*5
+			// A cross-match level weighs like two or one persistent features:
+			// it is the calibrated verdict over the whole history.
+			var crossBonus int64
+			switch cross.Level {
+			case "high":
+				crossBonus = 200
+			case "elevated":
+				crossBonus = 100
+			}
+			base := crossBonus + persSum*100 + nHigh*25 + nElev*5
 			if zi, isInt := pyval.AsInt(zMax); isInt {
 				priority = base + zi
 			} else {
@@ -725,8 +882,10 @@ func (s *Server) owDashboardBuild() (*pyval.Dict, map[string]*pyval.Dict) {
 			"peak_level", peak,
 			"z_mean", zMean, "z_max", zMax,
 			"persistent", persOut,
+			"cross", owCrossCell(cross),
 			"flags99_once", onceCount,
 			"label", label,
+			"ban", owBanCell(bans[sid]),
 			"priority", priority,
 		)
 		suspects = append(suspects, row)

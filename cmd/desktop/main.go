@@ -1,10 +1,10 @@
-// Command desktop is the Go destination for desktop.py, per GO_MIGRATION.md's
-// Phase 7: the same app cmd/server serves, in a native WebView2 window.
+// Command desktop is the same app cmd/server serves, in a native WebView2
+// window.
 //
 //	desktop                 run from a checkout (data/ beside the source)
 //	desktop --root <dir>    use <dir> as the payload root
 //
-// The packaged build (tools/builddesktop) links this with -H windowsgui and
+// The packaged build (tools/release/builddesktop) links this with -H windowsgui and
 // -X main.packaged=true, which moves the data directory off the read-only
 // install folder - see internal/paths. CS2VIEWER_DATA_DIR and CS2VIEWER_PORT
 // override as they do everywhere else.
@@ -23,9 +23,9 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/desktop"
 )
 
-// packaged is set at link time by tools/builddesktop (-X main.packaged=true).
-// A checkout run leaves it empty, so `go run ./cmd/desktop` behaves like
-// the Python app's desktop.py did from a checkout: data/ beside the source tree.
+// packaged is set at link time by tools/release/builddesktop (-X main.packaged=true).
+// A checkout run leaves it empty, so `go run ./cmd/desktop` keeps data/ beside
+// the source tree.
 var packaged string
 
 func main() {
@@ -41,6 +41,10 @@ func main() {
 	}
 	on, _ := strconv.ParseBool(packaged)
 	if err := desktop.Run(desktop.Options{Root: dir, Packaged: on}); err != nil {
+		// A -H windowsgui build has no console, so log.Fatal alone would be a
+		// silent exit; off Windows ShowMessageBox is a no-op and the terminal
+		// gets it.
+		desktop.ShowMessageBox(desktop.Title, err.Error())
 		log.Fatal(err)
 	}
 }

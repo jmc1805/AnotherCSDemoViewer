@@ -3,72 +3,173 @@
 
 {% block head %}
 <style>
-    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; padding: 14px 24px; position: sticky; top: 0; z-index: 90; }
-    .topbar a.back { font-family: var(--font-ui); font-size: 11px; color: var(--dim); text-decoration: none; }
-    .topbar a.back:hover { color: var(--accent); }
-    .topbar-title { font-size: 20px; font-weight: 800; letter-spacing: 2px; color: white; }
-    .topbar a.steam { font-family: var(--font-ui); font-size: 11px; color: var(--dim); text-decoration: none; }
-    .topbar a.steam:hover { color: var(--accent); text-decoration: underline; }
-    .topbar-spacer { flex: 1; }
+    /* Several blocks here are display:flex and are toggled with the
+       `hidden` attribute, which an author display rule would otherwise beat. */
+    main [hidden], .phero [hidden] { display: none !important; }
+    .mono { font-family: var(--font-mono); }
+    .kd-hi { color: var(--win); } .kd-lo { color: var(--loss); }
+    .muted { color: var(--dimmer); }
+
+    /* ── Hero band ──────────────────────────────────────────────────────
+       Full-bleed like the match page's .hero: identity on the left (name,
+       rank, where/when), recent form on the right (last-10 pills, streak). */
+    .phero { background: var(--surface); border-bottom: 1px solid var(--border); padding: 14px 24px 18px;
+             display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px 28px; }
+    .phero-id { flex: 1 1 320px; min-width: 0; }
+    .phero a.back { font-family: var(--font-ui); font-size: 11px; color: var(--dim); text-decoration: none; }
+    .phero a.back:hover { color: var(--accent); }
+    .phero-name { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 8px; }
+    .phero-name h1 { font-size: 28px; font-weight: 800; letter-spacing: 1px; color: white; line-height: 1.1;
+                     overflow-wrap: anywhere; }
     /* Rank badge in the page header, a size up from the tables' since it is
        naming the one player this page is about. The badge itself (image or
        Premier rating chip) comes from static/rankbadge.css. */
-    .prank { white-space: nowrap; --rank-badge-h: 26px; }
-    .mono { font-family: var(--font-mono); }
-    .kd-hi { color: var(--win); } .kd-lo { color: var(--loss); }
+    .prank { white-space: nowrap; --rank-badge-h: 28px; }
+    .phero-meta { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 16px;
+                  font-family: var(--font-ui); font-size: 12px; color: var(--dim); }
+    .phero-meta b { color: var(--text); font-weight: 600; }
+    .phero-meta a { color: var(--dim); text-decoration: none; }
+    .phero-meta a:hover { color: var(--accent); text-decoration: underline; }
 
-    main { padding: 20px 24px 40px; }
-    .pcard { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 22px 28px; }
-    .pcard-sec { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 16px 18px; }
-    .pcard-sec h4 { font-size: 10px; letter-spacing: 2px; text-transform: uppercase; color: var(--dim); margin: 0 0 12px; font-weight: 700; }
-    .pcard-sec.full { grid-column: 1 / -1; }
-    /* Collapsible sections (Highlights, Appears in N demos) are <details>
-       elements carrying .pcard-sec directly, with <summary> standing in for
-       the <h4> caption above - same disclosure convention as match.html's
-       .ow-legend. */
-    .pcard-sec > summary { font-size: 10px; letter-spacing: 2px; text-transform: uppercase; color: var(--dim);
-                            margin: 0 0 12px; font-weight: 700; cursor: pointer; user-select: none; list-style: none; }
-    .pcard-sec > summary::-webkit-details-marker { display: none; }
-    .pcard-sec > summary::before { content: '▸ '; color: var(--dimmer); }
-    .pcard-sec[open] > summary::before { content: '▾ '; }
+    .phero-form { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+    .phero-form .cap { font-size: 9px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--dim); font-weight: 700; }
+    .pills { display: flex; gap: 3px; }
+    .pill { width: 22px; height: 22px; border-radius: var(--radius-xs); display: inline-flex; align-items: center;
+            justify-content: center; font-family: var(--font-mono); font-size: 11px; font-weight: 700; text-decoration: none; }
+    .pill.W { background: color-mix(in srgb, var(--win) 22%, transparent); color: var(--win); }
+    .pill.L { background: color-mix(in srgb, var(--loss) 22%, transparent); color: var(--loss); }
+    .pill.T { background: var(--panel); color: var(--dim); }
+    .pill:hover { outline: 1px solid currentColor; }
+    .streak { font-family: var(--font-ui); font-size: 12px; color: var(--dim); }
+    .streak b.W { color: var(--win); } .streak b.L { color: var(--loss); } .streak b.T { color: var(--text); }
 
-    .kstat-row { display: flex; flex-wrap: wrap; gap: 20px 28px; align-items: center; }
-    .kstat { display: flex; flex-direction: column; gap: 1px; }
-    .kstat b { font-family: var(--font-ui); font-size: 26px; font-weight: 800; color: white; line-height: 1; }
-    .kstat span { font-size: 9px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--dim); }
-    .kstat b.kd-hi { color: var(--win); } .kstat b.kd-lo { color: var(--loss); }
+    main { padding: 20px 24px 40px; display: flex; flex-direction: column; gap: 18px; }
 
-    .mrow { display: grid; grid-template-columns: 1fr auto 60px; gap: 10px; align-items: center; font-family: var(--font-narrow); font-size: 12px; padding: 4px 0; }
-    .mrow .mname { color: var(--text); text-transform: uppercase; }
-    .mrow .mwl { color: var(--dim); }
+    /* ── Cards ── */
+    .card { background: var(--surface); border-radius: var(--radius-md); padding: 16px 18px; min-width: 0; }
+    .card h4, .card > summary { font-size: 10px; letter-spacing: 2px; text-transform: uppercase; color: var(--dim);
+                                margin: 0 0 12px; font-weight: 700; display: flex; align-items: baseline; gap: 10px; }
+    .card h4 .aside, .card > summary .aside { margin-left: auto; letter-spacing: 0.5px; text-transform: none;
+                                               font-weight: 400; font-family: var(--font-ui); font-size: 11px; color: var(--dimmer); }
+    /* Collapsible cards are <details> with <summary> standing in for <h4> -
+       same disclosure convention as match.html's .ow-legend. */
+    .card > summary { cursor: pointer; user-select: none; list-style: none; }
+    .card > summary::-webkit-details-marker { display: none; }
+    .card > summary::before { content: '▸'; color: var(--dimmer); }
+    .card[open] > summary::before { content: '▾'; }
+    .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    @media (max-width: 950px) {
+        .grid2 { grid-template-columns: minmax(0, 1fr); }
+        .phero, main { padding-left: 16px; padding-right: 16px; }
+        .phero-form { align-items: flex-start; }
+    }
+
+    /* ── Headline tiles ── */
+    .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 12px; }
+    .tile { background: var(--surface); border-radius: var(--radius-md); padding: 14px 16px 12px;
+            display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .tile .lbl { font-size: 9px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--dim); font-weight: 700; }
+    .tile .val { font-family: var(--font-ui); font-size: 28px; font-weight: 800; color: white; line-height: 1; }
+    .tile .val.kd-hi { color: var(--win); } .tile .val.kd-lo { color: var(--loss); }
+    .tile .sub { font-family: var(--font-ui); font-size: 11px; color: var(--dimmer); min-height: 14px; white-space: nowrap;
+                 overflow: hidden; text-overflow: ellipsis; }
+    .tile .sub .up { color: var(--win); } .tile .sub .down { color: var(--loss); } .tile .sub .flat { color: var(--dim); }
+
+    /* ── Form chart ── */
+    .fwrap { position: relative; }
+    .fchart { display: block; }
+    .fchart .fc-grid { stroke: var(--border-soft); stroke-width: 1; }
+    .fchart .fc-one  { stroke: var(--border-hi); stroke-width: 1; stroke-dasharray: 4 3; }
+    .fchart .fc-tick { fill: var(--dimmer); font-family: var(--font-mono); font-size: 10px; }
+    .fchart .fb { opacity: .85; transition: opacity .1s; }
+    .fchart .fb-W { fill: var(--win); } .fchart .fb-L { fill: var(--loss); } .fchart .fb-T { fill: var(--dimmer); }
+    .fchart .fb.hot { opacity: 1; }
+    .fchart.has-hot .fb:not(.hot) { opacity: .45; }
+    .fchart .fc-avg { fill: none; stroke: var(--text); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+    .fchart .fb-hit { fill: transparent; cursor: pointer; }
+    .ftip { position: absolute; pointer-events: none; background: var(--elev); border: 1px solid var(--border-hi);
+            border-radius: var(--radius-sm); box-shadow: var(--shadow-2); padding: 7px 9px; font-family: var(--font-ui);
+            font-size: 11px; color: var(--text); white-space: nowrap; z-index: 5; display: none; }
+    .ftip b { font-family: var(--font-mono); font-size: 13px; color: white; }
+    .ftip .r-W { color: var(--win); } .ftip .r-L { color: var(--loss); } .ftip .r-T { color: var(--dim); }
+    .flegend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; font-family: var(--font-ui); font-size: 11px; color: var(--dim); }
+    .flegend i { display: inline-block; vertical-align: middle; margin-right: 5px; }
+    .flegend .sw { width: 10px; height: 10px; border-radius: 2px; }
+    .flegend .sw.W { background: var(--win); } .flegend .sw.L { background: var(--loss); }
+    .flegend .ln { width: 16px; height: 2px; background: var(--text); }
+    .flegend .dash { width: 16px; border-top: 1px dashed var(--border-hi); }
+    .flegend .sum { margin-left: auto; color: var(--text); }
+
+    /* ── Recent matches ── */
+    .table-wrap { overflow-x: auto; }
+    .rtable { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .rtable th { text-align: left; font-size: 9px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--dim);
+                 font-weight: 700; padding: 0 10px 8px 0; white-space: nowrap; border-bottom: 1px solid var(--border); }
+    .rtable td { padding: 7px 10px 7px 0; border-bottom: 1px solid var(--border-soft); white-space: nowrap; vertical-align: middle; }
+    .rtable tr:last-child td { border-bottom: none; }
+    .rtable tbody tr { transition: background .12s; }
+    .rtable tbody tr:hover, .rtable tbody tr.hot { background: var(--panel); }
+    .rtable .num { text-align: right; font-family: var(--font-mono); }
+    .rtable th.num { text-align: right; }
+    .rtable .date { font-family: var(--font-mono); color: var(--dim); }
+    .rtable .map { font-family: var(--font-narrow); text-transform: uppercase; color: var(--text); }
+    .rtable .map img { height: 18px; width: 18px; vertical-align: middle; margin-right: 7px; }
+    .rtable .mode { font-family: var(--font-ui); font-size: 10px; letter-spacing: 1px; color: var(--dim); }
+    .rtable .links a { font-family: var(--font-ui); font-size: 11px; color: var(--dim); text-decoration: none; margin-left: 10px; }
+    .rtable .links a:hover { color: var(--accent); }
+    .rtable .links { text-align: right; }
+    .res { display: inline-block; min-width: 20px; text-align: center; padding: 2px 5px; border-radius: var(--radius-xs);
+           font-family: var(--font-mono); font-weight: 700; font-size: 11px; }
+    .res.W { background: color-mix(in srgb, var(--win) 22%, transparent); color: var(--win); }
+    .res.L { background: color-mix(in srgb, var(--loss) 22%, transparent); color: var(--loss); }
+    .res.T { background: var(--panel); color: var(--dim); }
+    .btn-more { font-family: var(--font-ui); font-size: 11px; color: var(--dim); background: none; border: 1px solid var(--border);
+                border-radius: var(--radius-sm); padding: 4px 12px; margin-top: 10px; cursor: pointer; }
+    .btn-more:hover { border-color: var(--accent); color: var(--text); }
+
+    /* ── Maps / teammates rows ── */
+    .mrow { display: grid; grid-template-columns: minmax(0, 1fr) auto 70px; gap: 10px; align-items: center;
+            font-family: var(--font-narrow); font-size: 12px; padding: 5px 0; }
+    .mrow .mname { color: var(--text); text-transform: uppercase; display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .mrow .mname a { color: inherit; text-decoration: none; text-transform: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mrow .mname a:hover { color: var(--accent); }
+    .mrow .mname img { height: 18px; width: 18px; flex: none; }
+    .mrow .mwl { color: var(--dim); font-family: var(--font-mono); font-size: 11px; text-align: right; white-space: nowrap; }
+    .mrow .mwl .mavg { color: var(--text); margin-right: 8px; }
     .wl-bar { height: 6px; border-radius: var(--radius-pill); background: var(--loss); overflow: hidden; }
     .wl-bar > i { display: block; height: 100%; background: var(--win); }
     /* Per-map rank chip - the newest rank recorded on that map, same badge
        machinery as the header's .prank, just sized down to fit an .mrow. */
     .mrank { white-space: nowrap; --rank-badge-h: 16px; }
 
-    .ow-feat-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-family: var(--font-narrow); font-size: 12px; }
-    .ow-feat-row .ofname { flex: 1; min-width: 0; color: var(--dim); }
-    .ow-feat-row .ofval { font-family: var(--font-mono); font-size: 12px; color: var(--text); white-space: nowrap; }
-    .ow-feat-row .ofpct { font-family: var(--font-mono); font-size: 11px; color: var(--dimmer); white-space: nowrap; min-width: 64px; text-align: right; }
-    .ow-feat-note { font-family: var(--font-ui); font-size: 11px; color: var(--dimmer); }
+    /* ── Weapons ── */
+    .wrow { display: grid; grid-template-columns: 26px minmax(70px, 1fr) minmax(0, 1.4fr) auto; gap: 10px; align-items: center;
+            padding: 4px 0; font-size: 12px; }
+    .wrow .wico { height: 14px; max-width: 26px; object-fit: contain; opacity: .85; }
+    .wrow .wname { font-family: var(--font-narrow); text-transform: uppercase; color: var(--text); white-space: nowrap;
+                   overflow: hidden; text-overflow: ellipsis; }
+    .wrow .wbar { height: 6px; background: var(--panel); border-radius: var(--radius-pill); overflow: hidden; }
+    .wrow .wbar > i { display: block; height: 100%; background: var(--accent); border-radius: var(--radius-pill); }
+    .wrow .wnum { font-family: var(--font-mono); font-size: 11px; color: var(--dim); white-space: nowrap; text-align: right; }
+    .wrow .wnum b { color: var(--text); font-weight: 600; }
 
-    .wtable { width: 100%; border-collapse: collapse; font-family: var(--font-mono); font-size: 12px; }
-    .wtable td { padding: 4px 8px 4px 0; white-space: nowrap; }
-    .wtable td.wname { color: var(--text); text-transform: uppercase; }
-    .wtable td.wnum { text-align: right; color: var(--dim); }
-    .wtable td.wacc { text-align: right; color: var(--accent); }
-
-    .match-links { display: flex; flex-direction: column; gap: 5px; max-height: 320px; overflow-y: auto; }
-    .match-links a { font-family: var(--font-ui); font-size: 12px; color: var(--dim); text-decoration: none; }
-    .match-links a:hover { color: var(--accent); }
+    /* ── Timing: player vs ranked average ── */
+    .cmp-row { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(0, 1.6fr) auto; gap: 4px 12px; align-items: center;
+               padding: 5px 0; font-size: 12px; }
+    .cmp-row .cname { font-family: var(--font-narrow); color: var(--dim); }
+    .cmp-bars { display: flex; flex-direction: column; gap: 3px; }
+    .cmp-bars i { display: block; height: 6px; border-radius: var(--radius-pill); width: 0; transition: width .3s; }
+    .cmp-bars .me { background: var(--accent); }
+    .cmp-bars .ref { background: var(--border-hi); }
+    .cmp-row .cval { font-family: var(--font-mono); font-size: 12px; color: var(--text); text-align: right; white-space: nowrap; }
+    .cmp-row .cval small { display: block; font-size: 10px; color: var(--dimmer); }
+    .cmp-row .cval .up { color: var(--win); } .cmp-row .cval .down { color: var(--loss); }
+    .cmp-sub { font-family: var(--font-ui); font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--dimmer); margin: 10px 0 2px; }
+    .note { font-family: var(--font-ui); font-size: 11px; color: var(--dimmer); margin-top: 10px; line-height: 1.5; }
 
     .hl-list { display:flex; flex-direction:column; gap:4px; }
     /* Moment rows and the preview/clip boxes: static/momentrow.css - the
-       same component the match page's Overwatch and Highlights tabs use.
-       This page carried its own drifted copy of that block, which is why its
-       multi-kill chips, its dim text and its box shells all looked slightly
-       different from every other surface showing the same moments. */
+       same component the match page's Overwatch and Highlights tabs use. */
     .hl-media { --clip-w:360px; --clip-h:203px; }
     .hl-match { color:var(--dimmer); font-size:10px; text-decoration:none; margin-left:auto; white-space:nowrap; }
     .hl-match:hover { color:var(--accent); }
@@ -86,123 +187,185 @@
                background:none; border:1px solid var(--border); border-radius: var(--radius-sm);
                padding:2px 8px; margin-top:4px; cursor:pointer; }
     .hl-more:hover { border-color:var(--accent); color:var(--text); }
-
-    .empty-state { text-align: center; padding: 60px 20px; color: var(--dim); }
 </style>
 {% endblock %}
 
 {% block content %}
-<header class="topbar">
-    <a class="back" href="/players">← Players</a>
-    <span class="topbar-title">{{ p.name }}</span>
-    {% if p.rankLabel %}
-    <span class="prank" {% if p.rank %}data-rank-type="{{ p.rank.rank_type }}" data-rank="{{ p.rank.rank }}"{% endif %}>{{ p.rankLabel }}</span>
-    {% endif %}
-    <div class="topbar-spacer"></div>
-    {% if p.steam_id %}<a class="steam" href="https://steamcommunity.com/profiles/{{ p.steam_id }}" target="_blank" rel="noopener">Steam profile ↗</a>{% endif %}
+<header class="phero">
+    <div class="phero-id">
+        <a class="back" href="/players">← Players</a>
+        <div class="phero-name">
+            <h1>{{ p.name }}</h1>
+            {% if p.rankLabel %}
+            <span class="prank" {% if p.rank %}data-rank-type="{{ p.rank.rank_type }}" data-rank="{{ p.rank.rank }}"{% endif %}>{{ p.rankLabel }}</span>
+            {% endif %}
+        </div>
+        <div class="phero-meta">
+            <span><b>{{ p.matches }}</b> match{{ '' if p.matches == 1 else 'es' }} · <b>{{ p.rounds if p.rounds is defined else 0 }}</b> rounds</span>
+            <span><b>{{ p.kills }}</b> K · <b>{{ p.deaths }}</b> D · <b>{{ p.assists }}</b> A</span>
+            {% if p.history and p.history[0].played_label and p.history[0].played_label != 'unknown' %}
+            <span>last played <b>{{ p.history[0].played_label }}</b></span>
+            {% endif %}
+            {% if p.steam_id %}<a href="https://steamcommunity.com/profiles/{{ p.steam_id }}" target="_blank" rel="noopener">Steam profile ↗</a>{% endif %}
+        </div>
+    </div>
+    <div class="phero-form" id="hero-form" hidden>
+        <span class="cap">Last <span id="pills-n">10</span></span>
+        <div class="pills" id="pills"></div>
+        <span class="streak" id="streak"></span>
+    </div>
 </header>
 
 <main>
-<div class="pcard">
-    <div class="pcard-sec full"><h4>Overview</h4><div class="kstat-row">
-        <div class="kstat"><b>{{ p.matches }}</b><span>Matches</span></div>
-        <div class="kstat"><b class="{{ 'kd-hi' if p.kd >= 1 else 'kd-lo' }}">{{ '%.2f'|format(p.kd) }}</b><span>K / D</span></div>
-        <div class="kstat"><b>{{ p.adr }}</b><span>ADR</span></div>
-        <div class="kstat"><b>{{ p.hsPct }}%</b><span>HS%</span></div>
-        <div class="kstat"><b>{{ p.utilRating if p.utilRating is not none else '-' }}</b><span>Util Rating</span></div>
-        <div class="kstat"><b class="{{ 'kd-hi' if p.rating is not none and p.rating >= 1 else 'kd-lo' if p.rating is not none else '' }}">{{ p.rating if p.rating is not none else '-' }}</b><span>Rating</span></div>
-        <div class="kstat"><b class="{{ 'kd-hi' if p.winPct >= 50 else 'kd-lo' }}">{{ p.wins }}-{{ p.losses }}</b><span>W-L · {{ p.winPct }}%</span></div>
-    </div></div>
-
-    <div class="pcard-sec"><h4>Maps ({{ p.maps|length }})</h4>
-        {% for m in p.maps %}
-        <div class="mrow">
-            <span class="mname">{{ m.map|map_label }}
-                {% if m.rankLabel %}<span class="mrank" {% if m.rank %}data-rank-type="{{ m.rank.rank_type }}" data-rank="{{ m.rank.rank }}"{% endif %}>{{ m.rankLabel }}</span>{% endif %}
-            </span>
-            <span class="mwl">{{ m.wins }}-{{ m.losses }} · {{ m.winPct }}%</span>
-            <span class="wl-bar"><i style="width:{{ m.winPct }}%"></i></span>
+    <div class="tiles">
+        <div class="tile" data-stat="rating" data-val="{{ p.rating if p.rating is not none else '' }}" data-digits="2" data-flat="0.01">
+            <span class="lbl">Rating</span>
+            <span class="val {{ 'kd-hi' if p.rating is not none and p.rating >= 1 else 'kd-lo' if p.rating is not none else '' }}">{{ '%.2f'|format(p.rating) if p.rating is not none else '-' }}</span>
+            <span class="sub"></span>
         </div>
-        {% endfor %}
+        <div class="tile" data-stat="kd" data-val="{{ p.kd }}" data-digits="2" data-flat="0.01">
+            <span class="lbl">K / D</span>
+            <span class="val {{ 'kd-hi' if p.kd >= 1 else 'kd-lo' }}">{{ '%.2f'|format(p.kd) }}</span>
+            <span class="sub"></span>
+        </div>
+        <div class="tile" data-stat="adr" data-val="{{ p.adr }}" data-digits="1" data-flat="0.5">
+            <span class="lbl">ADR</span>
+            <span class="val">{{ p.adr }}</span>
+            <span class="sub"></span>
+        </div>
+        <div class="tile" data-stat="hsPct" data-val="{{ p.hsPct }}" data-digits="1" data-flat="0.5">
+            <span class="lbl">HS%</span>
+            <span class="val">{{ p.hsPct }}%</span>
+            <span class="sub"></span>
+        </div>
+        <div class="tile" data-stat="kastPct" data-val="{{ p.kastPct if p.kastPct is defined and p.kastPct is not none else '' }}" data-digits="1" data-flat="0.5">
+            <span class="lbl">KAST</span>
+            <span class="val">{{ (p.kastPct ~ '%') if p.kastPct is defined and p.kastPct is not none else '-' }}</span>
+            <span class="sub"></span>
+        </div>
+        <div class="tile" data-stat="utilRating" data-val="{{ p.utilRating if p.utilRating is not none else '' }}" data-digits="1" data-flat="0.5">
+            <span class="lbl">Util Rating</span>
+            <span class="val">{{ p.utilRating if p.utilRating is not none else '-' }}</span>
+            <span class="sub"></span>
+        </div>
+        <div class="tile" data-stat="winPct" data-val="{{ p.winPct }}" data-digits="0" data-flat="0.5">
+            <span class="lbl">Win rate</span>
+            <span class="val {{ 'kd-hi' if p.winPct >= 50 else 'kd-lo' }}">{{ p.winPct }}%</span>
+            <span class="sub" data-fallback="{{ p.wins }}W · {{ p.losses }}L">{{ p.wins }}W · {{ p.losses }}L</span>
+        </div>
     </div>
 
-    <div class="pcard-sec"><h4>Weapons used</h4>
-        {% if p.weapons %}
-        <table class="wtable">
-            {% for w in p.weapons %}
-            <tr>
-                <td class="wname">{{ w.weapon.replace('weapon_','').replace('_',' ') }}</td>
-                <td class="wnum">{{ w.kills }}k</td>
-                <td class="wacc">{{ w.acc }}%</td>
-                <td class="wnum">{{ w.shots }} shots</td>
-            </tr>
+    <section class="card">
+        <h4>Form <span class="aside" id="form-aside">rating per match</span></h4>
+        <div class="fwrap" id="form-wrap">
+            <div id="form-chart"><span class="mono muted">Loading…</span></div>
+            <div class="ftip" id="form-tip"></div>
+        </div>
+        <div class="flegend" id="form-legend" hidden>
+            <span><i class="sw W"></i>Win</span>
+            <span><i class="sw L"></i>Loss</span>
+            <span><i class="ln"></i><span id="avg-n">5</span>-match average</span>
+            <span><i class="dash"></i>1.00</span>
+            <span class="sum" id="form-sum"></span>
+        </div>
+    </section>
+
+    <section class="card">
+        <h4>Recent matches <span class="aside">{{ p.matches }} total</span></h4>
+        <div class="table-wrap">
+            <table class="rtable">
+                <thead><tr>
+                    <th>Played</th><th>Map</th><th>Mode</th><th>Result</th>
+                    <th class="num">K-D-A</th><th class="num">ADR</th><th class="num">HS%</th><th class="num">KAST</th><th class="num">Rating</th><th></th>
+                </tr></thead>
+                <tbody id="recent-rows"></tbody>
+            </table>
+        </div>
+        <button type="button" class="btn-more" id="recent-more" hidden></button>
+    </section>
+
+    <div class="grid2">
+        <section class="card"><h4>Maps <span class="aside">{{ p.maps|length }} played</span></h4>
+            {% for m in p.maps %}
+            <div class="mrow">
+                <span class="mname"><img class="map-ico" data-map="{{ m.map }}" alt="" hidden>{{ m.map|map_label }}
+                    {% if m.rankLabel %}<span class="mrank" {% if m.rank %}data-rank-type="{{ m.rank.rank_type }}" data-rank="{{ m.rank.rank }}"{% endif %}>{{ m.rankLabel }}</span>{% endif %}
+                </span>
+                <span class="mwl"><span class="mavg" data-map-avg="{{ m.map }}"></span>{{ m.wins }}-{{ m.losses }} · {{ m.winPct }}%</span>
+                <span class="wl-bar" title="{{ m.n }} match{{ '' if m.n == 1 else 'es' }}"><i style="width:{{ m.winPct }}%"></i></span>
+            </div>
             {% endfor %}
-        </table>
-        {% else %}
-        <span class="mono" style="color:var(--dimmer)">no shots recorded</span>
-        {% endif %}
+            {% if p.maps %}<div class="note">Rating on the map · W-L · win rate.</div>{% endif %}
+        </section>
+
+        <section class="card"><h4>Weapons <span class="aside">by kills</span></h4>
+            {% if p.weapons %}
+            {% set topk = p.weapons[0].kills if p.weapons[0].kills else 1 %}
+            {% for w in p.weapons %}
+            <div class="wrow">
+                <img class="wico" data-weapon="{{ w.weapon }}" alt="" hidden>
+                <span class="wname">{{ w.weapon.replace('weapon_','').replace('_',' ') }}</span>
+                <span class="wbar" title="{{ w.kills }} kills"><i style="width:{{ (100 * w.kills / topk)|round(1) }}%"></i></span>
+                <span class="wnum"><b>{{ w.kills }}</b> kill{{ '' if w.kills == 1 else 's' }} · {{ w.acc }}% acc · {{ w.shots }} shots</span>
+            </div>
+            {% endfor %}
+            {% else %}
+            <span class="mono muted">no shots recorded</span>
+            {% endif %}
+        </section>
+
+        <section class="card"><h4>Teammates <span class="aside">most games together</span></h4>
+            {% if p.teammates %}
+            {% for t in p.teammates %}
+            <div class="mrow">
+                <span class="mname"><a href="{{ url_for('player_page', name=t.name) }}">{{ t.name }}</a></span>
+                <span class="mwl">{{ t.games }}g · {{ t.winPct }}%</span>
+                <span class="wl-bar"><i style="width:{{ t.winPct }}%"></i></span>
+            </div>
+            {% endfor %}
+            {% else %}
+            <span class="mono muted">-</span>
+            {% endif %}
+        </section>
+
+        <section class="card"><h4>Timing &amp; accuracy <span class="aside">vs ranked average</span></h4>
+            {% if p.timing %}
+            {% set rt = p.rankedTiming or {} %}
+            {% for key, label, tip in [
+                ('time_to_shoot', 'Time to shoot', "Time from first spotting the eventual victim to this player's first shot at them"),
+                ('time_to_damage', 'Time to damage', 'Time from first spotting the eventual victim to landing the first hit on them'),
+                ('time_to_kill', 'Time to kill', 'Time from first spotting the eventual victim to killing them')] %}
+            {% set v = p.timing[key] %}
+            {% set r = rt[key] if rt[key] is defined else none %}
+            <div class="cmp-row" data-v="{{ v if v is not none else '' }}" data-ref="{{ r if r is not none else '' }}" data-hib="0" data-unit="s">
+                <span class="cname" title="{{ tip }}">{{ label }}</span>
+                <span class="cmp-bars"><i class="me"></i><i class="ref"></i></span>
+                <span class="cval"><span class="cv">{{ '%.2f'|format(v) ~ 's' if v is not none else '-' }}</span><small>{% if r is not none %}avg {{ '%.2f'|format(r) }}s{% endif %}</small></span>
+            </div>
+            {% endfor %}
+            {% if p.timing.spotted_acc %}
+            <div class="cmp-sub">Spotted accuracy by weapon type</div>
+            {% for cls, val in p.timing.spotted_acc.items() %}
+            {% set r = rt.spotted_acc[cls] if rt.spotted_acc and cls in rt.spotted_acc else none %}
+            <div class="cmp-row" data-v="{{ val }}" data-ref="{{ r if r is not none else '' }}" data-hib="1" data-unit="%">
+                <span class="cname" title="Hit% among shots fired at this weapon type while the target was already spotted">{{ cls|capitalize }}</span>
+                <span class="cmp-bars"><i class="me"></i><i class="ref"></i></span>
+                <span class="cval"><span class="cv">{{ '%.1f'|format(val) }}%</span><small>{% if r is not none %}avg {{ '%.1f'|format(r) }}%{% endif %}</small></span>
+            </div>
+            {% endfor %}
+            {% endif %}
+            <div class="note">Blue is this player, grey the flat average among players with a rank. Averaged across {{ p.timing.matches }} analyzed match{{ '' if p.timing.matches == 1 else 'es' }}.</div>
+            {% else %}
+            <span class="note">Not yet analyzed - open this player's Overwatch tab on a match to run the trust analysis.</span>
+            {% endif %}
+        </section>
     </div>
 
-    <div class="pcard-sec"><h4>Teammates</h4>
-        {% if p.teammates %}
-        {% for t in p.teammates %}
-        <div class="mrow">
-            <span class="mname" style="text-transform:none">{{ t.name }}</span>
-            <span class="mwl">{{ t.games }}g · {{ t.winPct }}%</span>
-            <span class="wl-bar"><i style="width:{{ t.winPct }}%"></i></span>
-        </div>
-        {% endfor %}
-        {% else %}
-        <span class="mono" style="color:var(--dimmer)">-</span>
-        {% endif %}
-    </div>
-
-    <details class="pcard-sec full"><summary>Highlights</summary>
+    <details class="card" id="hl-card" open><summary>Highlights <span class="aside" id="hl-count"></span></summary>
         <div id="hl-list" class="hl-list">
-            <span class="mono" style="color:var(--dimmer)">Loading…</span>
+            <span class="mono muted">Loading…</span>
         </div>
     </details>
-
-    <div class="pcard-sec full"><h4>Timing &amp; Accuracy</h4>
-        {% if p.timing %}
-        {% set rt = p.rankedTiming or {} %}
-        <div class="ow-feat-row">
-            <span class="ofname" title="Time from first spotting the eventual victim to this player's first shot at them">Time to shoot (s)</span>
-            <span class="ofval">{{ '%.2f'|format(p.timing.time_to_shoot) if p.timing.time_to_shoot is not none else '-' }}</span>
-            <span class="ofpct">{% if rt.time_to_shoot is defined and rt.time_to_shoot is not none %}ranked avg {{ '%.2f'|format(rt.time_to_shoot) }}{% endif %}</span>
-        </div>
-        <div class="ow-feat-row">
-            <span class="ofname" title="Time from first spotting the eventual victim to landing the first hit on them">Time to damage (s)</span>
-            <span class="ofval">{{ '%.2f'|format(p.timing.time_to_damage) if p.timing.time_to_damage is not none else '-' }}</span>
-            <span class="ofpct">{% if rt.time_to_damage is defined and rt.time_to_damage is not none %}ranked avg {{ '%.2f'|format(rt.time_to_damage) }}{% endif %}</span>
-        </div>
-        <div class="ow-feat-row">
-            <span class="ofname" title="Time from first spotting the eventual victim to killing them">Time to kill (s)</span>
-            <span class="ofval">{{ '%.2f'|format(p.timing.time_to_kill) if p.timing.time_to_kill is not none else '-' }}</span>
-            <span class="ofpct">{% if rt.time_to_kill is defined and rt.time_to_kill is not none %}ranked avg {{ '%.2f'|format(rt.time_to_kill) }}{% endif %}</span>
-        </div>
-        {% if p.timing.spotted_acc %}
-        <div class="ow-feat-note" style="margin-top:8px">Spotted accuracy by weapon type</div>
-        {% for cls, val in p.timing.spotted_acc.items() %}
-        <div class="ow-feat-row">
-            <span class="ofname" title="Hit% among shots fired at this weapon type while the target was already spotted">{{ cls|capitalize }}</span>
-            <span class="ofval">{{ '%.1f'|format(val) }}%</span>
-            <span class="ofpct">{% if rt.spotted_acc and cls in rt.spotted_acc %}ranked avg {{ '%.1f'|format(rt.spotted_acc[cls]) }}%{% endif %}</span>
-        </div>
-        {% endfor %}
-        {% endif %}
-        <div class="ow-feat-note">Averaged across {{ p.timing.matches }} analyzed match{{ '' if p.timing.matches == 1 else 'es' }} · compared to the flat average among players with a rank.</div>
-        {% else %}
-        <span class="ow-feat-note">Not yet analyzed - open this player's Overwatch tab on a match to run the trust analysis.</span>
-        {% endif %}
-    </div>
-
-    <details class="pcard-sec full"><summary>Appears in {{ p.files|length }} demo{{ '' if p.files|length == 1 else 's' }}</summary>
-        <div class="match-links">
-            {% for f in p.files %}<a href="/match?match={{ f|urlencode }}">📊 {{ f[:-5] }}</a>{% endfor %}
-        </div>
-    </details>
-</div>
 </main>
 {% endblock %}
 
@@ -226,6 +389,7 @@
 <script src="{{ url_for('static', filename='demojump.js') }}"></script>
 <script src="{{ url_for('static', filename='momentrow.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='momentrow.js') }}"></script>
+<script src="{{ url_for('static', filename='playerdash.logic.js') }}"></script>
 <script>
 // Rank badge - the same two-step the players table does. Premier is a rating
 // number and has no skill-group image, so it gets a rating-coloured chip
@@ -236,8 +400,191 @@
 document.querySelectorAll('.prank[data-rank], .mrank[data-rank]').forEach(el => {
     const tier = MatchHeroLogic.rankTier(+el.dataset.rankType, +el.dataset.rank);
     const label = el.textContent.trim();
-    el.innerHTML = `<span class="rank-chip ${tier}" title="${label}">${label}</span>`;
+    el.innerHTML = `<span class="rank-chip ${tier}" title="${FmtLogic.esc(label)}">${FmtLogic.esc(label)}</span>`;
 });
+
+// ── Dashboard ──────────────────────────────────────────────────────────
+// Everything below reads the per-match history (newest first) and the corpus
+// medians the server attached (internal/webserver/players.go); the pure part
+// is static/playerdash.logic.js.
+const PD = PlayerDashLogic, esc = FmtLogic.esc;
+const HISTORY = {{ (p.history if p.history is defined else [])|tojson }};
+const CORPUS = {{ (p.corpus if p.corpus is defined else none)|tojson }};
+const matchUrl = f => '/match?match=' + encodeURIComponent(f);
+const viewerUrl = f => '/viewer?match=' + encodeURIComponent(f);
+const mapLabel = m => (window.MapsLogic ? MapsLogic.label(m) : m) || m || '?';
+
+// Hero: last-10 pills (oldest → newest, so it reads like the chart) + streak.
+(function heroForm() {
+    if (!HISTORY.length) return;
+    const last = HISTORY.slice(0, 10).reverse();
+    document.getElementById('pills-n').textContent = last.length;
+    document.getElementById('pills').innerHTML = last.map(h => {
+        const r = PD.resultOf(h.win);
+        const tip = `${h.played_label || ''} · ${mapLabel(h.map)} · ${r}${h.rating != null ? ' · ' + h.rating.toFixed(2) : ''}`;
+        return `<a class="pill ${r}" href="${matchUrl(h.file)}" title="${esc(tip)}">${r}</a>`;
+    }).join('');
+    const s = PD.streak(HISTORY);
+    const word = { W: 'win', L: 'loss', T: 'tie' }[s.result];
+    document.getElementById('streak').innerHTML = s.n > 1
+        ? `<b class="${s.result}">${s.n} ${word}${s.result === 'L' ? 'es' : 's'}</b> in a row`
+        : `last match: <b class="${s.result}">${word}</b>`;
+    document.getElementById('hero-form').hidden = false;
+})();
+
+// Tiles: "▲ +0.08 vs median" under each headline number.
+(function tileDeltas() {
+    if (!CORPUS) return;
+    document.querySelectorAll('.tile[data-stat]').forEach(t => {
+        const raw = t.dataset.val;
+        const med = CORPUS[t.dataset.stat];
+        if (raw === '' || med == null) return;
+        const d = PD.delta(Number(raw), med, true, Number(t.dataset.flat || 0));
+        if (!d) return;
+        const digits = +t.dataset.digits;
+        const arrow = { up: '▲', down: '▼', flat: '•' }[d.cls];
+        t.querySelector('.sub').innerHTML = `<span class="${d.cls}">${arrow}</span> ${PD.signed(d.diff, digits)} vs median`;
+        t.querySelector('.sub').title = `Median ${Number(med).toFixed(digits)} among the ${CORPUS.players} players with 3+ matches`;
+    });
+})();
+
+// Form chart: rating per match, last 30, with a 5-match rolling average.
+const FORM_N = 30, AVG_N = 5;
+const series = PD.formSeries(HISTORY, FORM_N);
+const formChart = document.getElementById('form-chart');
+const formTip = document.getElementById('form-tip');
+function drawForm() {
+    if (series.length < 2) {
+        formChart.innerHTML = `<span class="note">${series.length ? 'One rated match so far - form appears from the second.' : 'No rated matches yet.'}</span>`;
+        return;
+    }
+    const w = Math.max(280, formChart.clientWidth || 600);
+    formChart.innerHTML = PD.formChartSvg(series, { w, h: w < 520 ? 150 : 190, avgWindow: AVG_N });
+}
+if (series.length >= 2) {
+    const rec = PD.record(HISTORY, 10);
+    document.getElementById('avg-n').textContent = AVG_N;
+    document.getElementById('form-aside').textContent = `rating per match · last ${series.length}`;
+    document.getElementById('form-sum').textContent =
+        `last ${rec.n}: ${rec.avgRating != null ? rec.avgRating.toFixed(2) + ' avg · ' : ''}${rec.wins}-${rec.losses}${rec.ties ? '-' + rec.ties : ''}`;
+    document.getElementById('form-legend').hidden = false;
+}
+drawForm();
+if (window.ResizeObserver) {
+    let lastW = 0;
+    new ResizeObserver(() => {
+        const w = formChart.clientWidth;
+        if (Math.abs(w - lastW) > 4) { lastW = w; drawForm(); }
+    }).observe(formChart);
+}
+function setHot(k) {
+    const svg = formChart.querySelector('svg');
+    if (!svg) return;
+    svg.querySelectorAll('.fb.hot').forEach(b => b.classList.remove('hot'));
+    document.querySelectorAll('#recent-rows tr.hot').forEach(r => r.classList.remove('hot'));
+    svg.classList.toggle('has-hot', k != null);
+    if (k == null) { formTip.style.display = 'none'; return; }
+    const bar = svg.querySelector(`.fb[data-k="${k}"]`);
+    if (bar) bar.classList.add('hot');
+    const row = document.querySelector(`#recent-rows tr[data-i="${series[k].i}"]`);
+    if (row) row.classList.add('hot');
+}
+formChart.addEventListener('mousemove', e => {
+    const hit = e.target.closest('.fb-hit');
+    if (!hit) { setHot(null); return; }
+    const k = +hit.dataset.k, p = series[k], h = HISTORY[p.i];
+    setHot(k);
+    const word = { W: 'Win', L: 'Loss', T: 'Tie' }[p.result];
+    formTip.innerHTML = `<b>${p.rating.toFixed(2)}</b> <span class="r-${p.result}">${word}</span><br>`
+        + `${esc(mapLabel(h.map))} · ${esc(h.played_label || '')}<br>`
+        + `<span class="muted">${h.kills}-${h.deaths}-${h.assists} · ${h.adr} ADR · click to open</span>`;
+    formTip.style.display = 'block';
+    const wrap = document.getElementById('form-wrap').getBoundingClientRect();
+    const hb = hit.getBoundingClientRect();
+    const tw = formTip.offsetWidth;
+    let x = hb.left - wrap.left + hb.width / 2 - tw / 2;
+    x = Math.max(0, Math.min(wrap.width - tw, x));
+    formTip.style.left = x + 'px';
+    formTip.style.top = '-6px';
+    formTip.style.transform = 'translateY(-100%)';
+});
+formChart.addEventListener('mouseleave', () => setHot(null));
+formChart.addEventListener('click', e => {
+    const hit = e.target.closest('.fb-hit');
+    if (hit) window.location.href = matchUrl(HISTORY[series[+hit.dataset.k].i].file);
+});
+
+// Recent matches table - the chart's table view, every match available.
+(function recentTable() {
+    const tbody = document.getElementById('recent-rows');
+    const SHOW = 15;
+    if (!HISTORY.length) {
+        tbody.innerHTML = '<tr><td colspan="10" class="muted">No matches.</td></tr>';
+        return;
+    }
+    const fmtRating = v => v == null ? '<span class="muted">-</span>'
+        : `<span class="${v >= 1 ? 'kd-hi' : 'kd-lo'}">${v.toFixed(2)}</span>`;
+    tbody.innerHTML = HISTORY.map((h, i) => {
+        const r = PD.resultOf(h.win);
+        const ranks = h.rank ? [{ rank_type: h.rank_type, rank: h.rank }] : [];
+        const mode = MatchHeroLogic.modeLabel(h.mode || '', ranks);
+        const date = h.played_label && h.played_label !== 'unknown' ? h.played_label : '-';
+        return `<tr data-i="${i}"${i >= SHOW ? ' hidden' : ''}>
+            <td class="date">${esc(date)}</td>
+            <td class="map"><img class="map-ico" data-map="${esc(h.map_raw || h.map)}" alt="" hidden>${esc(mapLabel(h.map))}</td>
+            <td class="mode">${esc(mode)}</td>
+            <td><span class="res ${r}">${r}</span></td>
+            <td class="num">${h.kills}-${h.deaths}-${h.assists}</td>
+            <td class="num">${h.adr}</td>
+            <td class="num">${h.hsPct}%</td>
+            <td class="num">${h.kastPct != null ? h.kastPct + '%' : '<span class="muted">-</span>'}</td>
+            <td class="num">${fmtRating(h.rating)}</td>
+            <td class="links"><a href="${matchUrl(h.file)}">Stats</a><a href="${viewerUrl(h.file)}">2D</a></td>
+        </tr>`;
+    }).join('');
+    const more = document.getElementById('recent-more');
+    if (HISTORY.length > SHOW) {
+        more.hidden = false;
+        more.textContent = `Show all ${HISTORY.length}`;
+        more.addEventListener('click', () => {
+            const opening = more.dataset.open !== '1';
+            tbody.querySelectorAll('tr').forEach((tr, i) => { if (i >= SHOW) tr.hidden = !opening; });
+            more.dataset.open = opening ? '1' : '';
+            more.textContent = opening ? 'Show fewer' : `Show all ${HISTORY.length}`;
+        });
+    }
+})();
+
+// Maps card: the player's average rating on each map, from the history.
+(function mapAverages() {
+    const by = PD.mapBreakdown(HISTORY);
+    document.querySelectorAll('[data-map-avg]').forEach(el => {
+        const m = by[el.dataset.mapAvg];
+        if (!m || m.avgRating == null) return;
+        el.textContent = m.avgRating.toFixed(2);
+        el.className = 'mavg ' + (m.avgRating >= 1 ? 'kd-hi' : 'kd-lo');
+        el.title = `average rating over ${m.n} match${m.n === 1 ? '' : 'es'}`;
+    });
+})();
+
+// Timing: paired bars, player (accent) vs ranked average (grey), on a shared
+// scale per row, with the value coloured by whether it beats the average.
+document.querySelectorAll('.cmp-row').forEach(row => {
+    const v = row.dataset.v === '' ? null : Number(row.dataset.v);
+    const ref = row.dataset.ref === '' ? null : Number(row.dataset.ref);
+    const top = Math.max(v || 0, ref || 0) * 1.1 || 1;
+    const [me, rf] = row.querySelectorAll('.cmp-bars i');
+    if (v != null) me.style.width = (100 * v / top) + '%';
+    if (ref != null) rf.style.width = (100 * ref / top) + '%';
+    const d = PD.delta(v, ref, row.dataset.hib === '1');
+    if (d && d.cls !== 'flat') {
+        row.querySelector('.cv').classList.add(d.cls);
+        row.title = d.cls === 'up' ? 'better than the ranked average' : 'worse than the ranked average';
+    }
+});
+
+// Icons (map + weapon art) once the asset manifest is known; text stays as
+// the fallback when the art is missing.
 if (window.Assets) Assets.load().then(ok => {
     if (!ok) return;
     document.querySelectorAll('.prank[data-rank], .mrank[data-rank]').forEach(el => {
@@ -245,7 +592,15 @@ if (window.Assets) Assets.load().then(ok => {
         if (rt !== 12 && rt !== 7) return;
         const url = Assets.url('skillgroups', rk);
         const label = el.textContent.trim();
-        if (url) el.innerHTML = `<img class="rank-ico" src="${url}" alt="${label}" title="${label}">`;
+        if (url) el.innerHTML = `<img class="rank-ico" src="${url}" alt="${esc(label)}" title="${esc(label)}">`;
+    });
+    document.querySelectorAll('img.map-ico[data-map]').forEach(img => {
+        const u = Assets.url('map_icons', img.dataset.map);
+        if (u) { img.src = u; img.hidden = false; }
+    });
+    document.querySelectorAll('img.wico[data-weapon]').forEach(img => {
+        const u = Assets.url('equipment', img.dataset.weapon);
+        if (u) { img.src = u; img.hidden = false; }
     });
 });
 
@@ -261,12 +616,13 @@ const HL_TYPE_LABEL = { multikill: 'Multi-kill', clutch: 'Clutch', impact_kill: 
 // their own .hl-row/.hl-media markup and CSS; only the behaviour is shared.
 
 const hlList = document.getElementById('hl-list');
+const hlCount = document.getElementById('hl-count');
 fetch('/player/' + encodeURIComponent(playerName) + '/highlights')
     .then(r => r.json())
     .then(d => {
         if (!d.ok) { hlList.innerHTML = '<span class="mono" style="color:var(--loss)">Failed to load highlights.</span>'; return; }
         const rows = d.highlights || [];
-        if (!rows.length) { hlList.innerHTML = '<span class="mono" style="color:var(--dimmer)">No highlights yet.</span>'; return; }
+        if (!rows.length) { hlList.innerHTML = '<span class="mono muted">No highlights yet.</span>'; return; }
         // Rows arrive already grouped by match (newest first) and ordered by
         // priority within each match - clutches, then multi-kills, then
         // impact kills (internal/analysis/highlights' highlightSortKey), so the
@@ -287,6 +643,7 @@ fetch('/player/' + encodeURIComponent(playerName) + '/highlights')
             else last.rows.push([h, hi]);
         });
         const PER_MATCH = 6;
+        hlCount.textContent = `${rows.length} moment${rows.length === 1 ? '' : 's'} across ${groups.length} match${groups.length === 1 ? '' : 'es'}`;
 
         hlList.innerHTML = groups.map(g => {
             const first = g.rows[0][0];
@@ -294,15 +651,14 @@ fetch('/player/' + encodeURIComponent(playerName) + '/highlights')
             const n = g.rows.length;
             const head = `<div class="hl-group-head">
                 <a class="hl-group-map" href="/match?match=${encodeURIComponent(g.match)}"
-                   title="Open match">${first.match_map || stem}</a>
-                <span class="hl-group-date">${first.match_played_label || ''}</span>
+                   title="Open match">${esc(first.match_map || stem)}</a>
+                <span class="hl-group-date">${esc(first.match_played_label || '')}</span>
                 <span class="hl-group-count">${n} moment${n === 1 ? '' : 's'}</span>
             </div>`;
             // One shared builder for the row markup and its button set
             // (static/momentrow.logic.js) - the same call the match page's
-            // Highlights tab makes. This page used to hand-build the row and
-            // so shipped only preview/record: no "in CS2", no "in 2D Player".
-            // The per-match cap is applied afterwards, on the rendered rows.
+            // Highlights tab makes. The per-match cap is applied afterwards,
+            // on the rendered rows.
             const body = g.rows.map(([h, hi]) => MomentRowLogic.rowHtml(h, {
                 idPrefix: 'hl', index: hi, matchFile: h.match,
                 showType: true, typeLabels: HL_TYPE_LABEL,

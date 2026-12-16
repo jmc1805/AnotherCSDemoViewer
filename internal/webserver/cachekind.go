@@ -10,13 +10,11 @@ import (
 )
 
 // CacheKind is one derived artifact that lives beside a match document in
-// processed_matches/. GO_MIGRATION.md §3.5: app.py kept these in a tuple
-// (_CACHE_SUFFIXES) guarded only by a comment saying that forgetting to add
-// one makes it show up as a phantom match on the dashboard, the players
-// rollup, the analyser and the Overwatch dashboard at once. Here they are
-// one table that the match listing reads, and that the server checks
-// against the directory at startup (unregisteredCacheFiles) and the tests
-// check against a synthetic one.
+// processed_matches/. A cache file missing from this table would show up as
+// a phantom match on the dashboard, the players rollup, the analyser and the
+// Overwatch dashboard at once, so the match listing reads this one table,
+// and the server checks it against the directory at startup
+// (unregisteredCacheFiles).
 type CacheKind struct {
 	// Suffix is the logical suffix after the match id, ".json" included
 	// (a ".br" variant on disk is the same kind).
@@ -43,7 +41,7 @@ func isCacheName(name string) bool {
 	return false
 }
 
-// listMatchFiles is app.py's _list_match_files(): the logical "<id>.json"
+// listMatchFiles returns the logical "<id>.json"
 // names of every processed match, .br-aware, excluding derived caches,
 // sorted.
 func listMatchFiles(processedDir string) []string {
@@ -82,10 +80,14 @@ func unregisteredCacheFiles(processedDir string) []string {
 	return out
 }
 
-// matchPath is _match_path(): the on-disk file for a logical "<id>.json"
+// matchPath is the on-disk file for a logical "<id>.json"
 // name, or "" when the match is unknown.
 func (s *Server) matchPath(fname string) string {
-	return jsonio.Resolve(filepath.Join(s.cfg.ProcessedDir, pyBasename(fname)))
+	base := pyBasename(fname)
+	if isCacheName(strings.TrimSuffix(base, ".br")) {
+		return "" // a cache sidecar is not a match: building its own caches would nest
+	}
+	return jsonio.Resolve(filepath.Join(s.cfg.ProcessedDir, base))
 }
 
 func (s *Server) listMatchFiles() []string { return listMatchFiles(s.cfg.ProcessedDir) }

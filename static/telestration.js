@@ -5,9 +5,9 @@
  *
  * Strokes are stored in BASE (un-zoomed 1024² map) coordinates and redrawn
  * under the shared viewport transform, so an arrow drawn on B site stays on B
- * site when you zoom or pan. They used to be stored in overlay pixel space,
- * which meant every annotation slid off whatever it was pointing at the moment
- * the view moved - the one thing a telestration must not do.
+ * site when you zoom or pan. Stored in overlay pixel space, every annotation
+ * would slide off whatever it was pointing at the moment the view moved -
+ * the one thing a telestration must not do.
  *
  * Pass `opts.getView()` returning the viewport state shared with the map canvas
  * (static/viewport.logic.js). Without it the overlay falls back to the old
@@ -42,7 +42,7 @@
         const getView = () => (opts.getView && opts.getView()) || IDENTITY;
 
         // Screen (canvas-internal) → base. ViewportLogic when the host shares a
-        // view; otherwise the identity, i.e. the old behaviour.
+        // view; otherwise the identity.
         function toBase(ev) {
             const p = toCanvas(canvas, ev);
             const v = getView();

@@ -16,8 +16,8 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/pyval"
 )
 
-// Limits, matching assetimport.py. The whole real asset set is ~1200 small
-// files well under 30 MB.
+// Upload limits. The whole real asset set is ~1200 small files well under
+// 30 MB.
 const (
 	MaxFiles      = 5000
 	MaxFileBytes  = 16 * 1024 * 1024
@@ -27,27 +27,27 @@ const (
 // ErrBadZip is zipfile.BadZipFile: the upload is not a readable zip.
 var ErrBadZip = errors.New("bad zip file")
 
-// LimitError is the ValueError the Python module raises for an upload over a
-// limit; its message is shown to the user as-is.
+// LimitError is an upload over a limit; its message is shown to the user
+// as-is.
 type LimitError struct{ Msg string }
 
 func (e *LimitError) Error() string { return e.Msg }
 
-// IsImage matches is_image().
+// IsImage reports whether name has an image extension (ImageExts).
 func IsImage(name string) bool {
 	_, ext := splitext(name)
 	return ImageExts[pyval.Lower(ext)]
 }
 
-// BasenameOf matches basename_of(): the bare filename of an archive member,
-// or "" for "skip this entry". Both separators split; a directory entry, a
+// BasenameOf is the bare filename of an archive member, or "" for "skip
+// this entry". Both separators split; a directory entry, a
 // hidden file, a traversal token or a drive-relative name has no usable
 // basename.
 //
 // ZIP-SLIP: Go's archive/zip does nothing to stop a member named
-// "../../app.py" (Risk #4). The defence is the same as Python's - only this
-// basename is ever joined to a path; the directory part of a member name is
-// read for routing and never written.
+// "../../evil.exe". The defence: only this basename is ever joined to a
+// path; the directory part of a member name is read for routing and never
+// written.
 func BasenameOf(name string) string {
 	raw := strings.ReplaceAll(name, `\`, "/")
 	if raw == "" || strings.HasSuffix(raw, "/") {
@@ -72,10 +72,11 @@ func isAssetKind(kind string) bool {
 	return false
 }
 
-// isDigits is Python's str.isdigit() (see util.go).
+// isDigits reports whether s is non-empty and all Unicode digits (see
+// util.go).
 func isDigits(s string) bool { return pyIsDigit(s) }
 
-// DetectKind matches detect_kind(): which kind a (possibly archive-pathed)
+// DetectKind returns which kind a (possibly archive-pathed)
 // name belongs in, or "" when it cannot be told. explicit overrides detection
 // when it names a kind.
 func DetectKind(name, explicit string) string {
@@ -118,7 +119,8 @@ func DetectKind(name, explicit string) string {
 	return ""
 }
 
-// Report matches new_report()'s accumulator.
+// Report accumulates what an import did: per-kind counts, and the names it
+// could not route or skipped.
 type Report struct {
 	Imported  map[string]int
 	Total     int
@@ -128,7 +130,7 @@ type Report struct {
 	Truncated bool
 }
 
-// NewReport matches new_report().
+// NewReport returns an empty Report.
 func NewReport() *Report {
 	return &Report{Imported: map[string]int{}, Unrouted: []string{}, Skipped: []string{}}
 }
@@ -184,7 +186,7 @@ func IsZipfile(data []byte) bool {
 	return pos+eocdLen+commentLen <= len(data)
 }
 
-// IngestZip matches ingest_zip(): import every routable image in a zip.
+// IngestZip imports every routable image in a zip.
 // Returns ErrBadZip for an unreadable archive and *LimitError past a limit.
 // Declared sizes are only a first filter; the bytes actually read are
 // counted too, so a lying header cannot get a file past MaxFileBytes.
@@ -240,7 +242,7 @@ func IngestZip(data []byte, destRoot, explicit string, report *Report) error {
 	return nil
 }
 
-// IngestFile matches ingest_file(): import one loose image.
+// IngestFile imports one loose image.
 func IngestFile(name string, data []byte, destRoot, explicit string, report *Report) error {
 	leaf := BasenameOf(name)
 	if leaf == "" || !IsImage(leaf) {
@@ -259,7 +261,7 @@ func IngestFile(name string, data []byte, destRoot, explicit string, report *Rep
 	return report.write(destRoot, kind, leaf, data)
 }
 
-// Summarize matches summarize(): one sentence for the Settings status line.
+// Summarize is one sentence for the Settings status line.
 func Summarize(r *Report) string {
 	if r.Total == 0 {
 		if len(r.Unrouted) > 0 {
@@ -291,7 +293,7 @@ func Summarize(r *Report) string {
 	return msg
 }
 
-// Dict renders the report fields app.py returns from the import route.
+// ImportedDict is the per-kind imported counts the import route returns.
 func (r *Report) ImportedDict() *pyval.Dict {
 	d := pyval.NewDict()
 	for k, n := range r.Imported {

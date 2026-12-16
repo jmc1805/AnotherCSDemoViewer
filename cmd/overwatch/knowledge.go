@@ -1,9 +1,9 @@
 package main
 
 // knowledge.go - what a player could legitimately know about where an enemy
-// is, as a probability rather than a yes/no. See OVERWATCH_TEAM_INFO_PLAN.md
-// for the diagram and the maths; this file is the pure part (no parser), so
-// every rule below is table-tested in knowledge_test.go.
+// is, as a probability rather than a yes/no. This file is the pure part (no
+// parser; teaminfo.go feeds it from the demo), so every rule below is
+// table-tested.
 //
 // A CUE is one moment of information about one enemy: seen, heard (footstep,
 // gunshot, grenade throw, bomb), inferred (where a grenade came from), or told
@@ -97,7 +97,7 @@ const (
 //     median of about 1.2 s.
 //
 // The spreads are wide on purpose. cue_age_hist in the raw output exists to
-// calibrate the callout median from this corpus instead.
+// calibrate the callout median from real matches instead.
 var latencyMedian = [...]float64{pathHear: 0.15, pathSee: 0.20, pathCallout: 1.2}
 var latencyLogSD = [...]float64{pathHear: 0.35, pathSee: 0.35, pathCallout: 0.45}
 

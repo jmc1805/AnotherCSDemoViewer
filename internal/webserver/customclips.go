@@ -3,7 +3,7 @@ package webserver
 // Custom clips - windows the user picks themselves (a viewer in/out mark, or
 // the match page's form), saved by name so they can be found again. The
 // recording itself is the unchanged /clip/record; this file only keeps the
-// list. See DESIGN.md, "Custom clips".
+// list.
 
 import (
 	"encoding/hex"
@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cs2viewer/demoinfocs/internal/cliprecord"
+	"github.com/cs2viewer/demoinfocs/internal/jsonio"
 	"github.com/cs2viewer/demoinfocs/internal/matchsummary"
 	"github.com/cs2viewer/demoinfocs/internal/pyval"
 )
@@ -68,11 +69,11 @@ func (s *Server) saveCustomClips(matchID string, clips []customClip) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
+	tmp := jsonio.TempPath(path)
 	if err := os.WriteFile(tmp, body, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return jsonio.Rename(tmp, path)
 }
 
 func newCustomClipID() string {
@@ -165,7 +166,7 @@ func (m *customClipMatch) validate(start, end int, focus string) string {
 		}
 	}
 	// The recorder spectates by NAME, and a name CS2 cannot resolve records
-	// whatever POV it defaulted to, silently (DESIGN.md, clip bug #7).
+	// whatever POV it defaulted to, silently.
 	if !m.roster[focus] {
 		return "Unknown player " + focus + " - pick the POV from this match's roster."
 	}

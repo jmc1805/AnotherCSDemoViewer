@@ -13,6 +13,7 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/analysis/query"
 	"github.com/cs2viewer/demoinfocs/internal/jsonio"
 	"github.com/cs2viewer/demoinfocs/internal/pyval"
+	"github.com/cs2viewer/demoinfocs/internal/tickchunk"
 )
 
 var errNotAnObject = errors.New("request JSON is not an object")
@@ -27,7 +28,7 @@ func (s *Server) momentsCachePath(fname string) string {
 	return filepath.Join(s.cfg.ProcessedDir, strings.TrimSuffix(fname, ".json")+".moments.json")
 }
 
-// momentIndexFor is _moment_index_for(): build-or-load one match's moment
+// momentIndexFor builds or loads one match's moment
 // index, guarded on source mtime + MomentsSchema like every per-match
 // analysis cache.
 func (s *Server) momentIndexFor(fname string, force bool) (*moments.Index, error) {
@@ -39,7 +40,8 @@ func (s *Server) momentIndexFor(fname string, force bool) (*moments.Index, error
 	if !force {
 		ci, err1 := os.Stat(cache)
 		si, err2 := os.Stat(src)
-		if err1 == nil && err2 == nil && !ci.ModTime().Before(si.ModTime()) {
+		if err1 == nil && err2 == nil && !ci.ModTime().Before(si.ModTime()) &&
+			!ci.ModTime().Before(s.zones.ModTime(s.matchMeta(fname, nil, nil).Map)) {
 			if raw, err := os.ReadFile(cache); err == nil {
 				var head struct {
 					V any `json:"v"`
@@ -57,6 +59,14 @@ func (s *Server) momentIndexFor(fname string, force bool) (*moments.Index, error
 	if err := jsonio.Load(src, &data); err != nil {
 		return nil, err
 	}
+	// Player tracks from the v2 tick chunks, for the zone_visit moments. A
+	// match without them (an old JSON-chunk parse) just has no visits; a
+	// chunk that fails to decode is logged and the rest of the index builds.
+	if pos, err := tickchunk.LoadDir(filepath.Join(s.cfg.ChunksDir, strings.TrimSuffix(fname, ".json"))); err != nil {
+		s.logger.Printf("zone visits skipped for %s: %v", fname, err)
+	} else {
+		data.Positions = pos
+	}
 	m := s.matchMeta(fname, nil, nil)
 	epoch := m.PlayedEpoch
 	idx := moments.BuildMatchIndex(&data, moments.Meta{
@@ -67,11 +77,11 @@ func (s *Server) momentIndexFor(fname string, force bool) (*moments.Index, error
 	if err != nil {
 		return nil, err
 	}
-	tmp := cache + ".tmp"
+	tmp := jsonio.TempPath(cache)
 	if err := os.WriteFile(tmp, encoded, 0o644); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(tmp, cache); err != nil {
+	if err := jsonio.Rename(tmp, cache); err != nil {
 		return nil, err
 	}
 	return idx, nil
@@ -84,7 +94,7 @@ func jsonNumberish(v any) any {
 	return v
 }
 
-// momentsCorpus is _moments_corpus(): every match's index, warm, rebuilt
+// momentsCorpus is every match's index, warm, rebuilt
 // only when a match file's mtime changes.
 func (s *Server) momentsCorpus(force bool) []*moments.Index {
 	files := s.listMatchFiles()
@@ -95,7 +105,7 @@ func (s *Server) momentsCorpus(force bool) []*moments.Index {
 			continue
 		}
 		if info, err := os.Stat(p); err == nil {
-			key.WriteString(f + "\x00" + itoa64(info.ModTime().Unix()) + "\x01")
+			key.WriteString(f + "\x00" + itoa64(info.ModTime().UnixNano()) + "\x01")
 		}
 	}
 	k := key.String()
@@ -107,19 +117,25 @@ func (s *Server) momentsCorpus(force bool) []*moments.Index {
 	}
 	s.momentsMu.Unlock()
 	var indexes []*moments.Index
+	complete := true
 	for _, f := range files {
 		idx, err := s.safeMomentIndex(f, force)
 		if err != nil {
 			s.logger.Printf("moment index failed for %s: %v", f, err)
+			complete = false
 			continue
 		}
 		if idx != nil {
 			indexes = append(indexes, idx)
 		}
 	}
-	s.momentsMu.Lock()
-	s.momentsCache = momentsCorpusCache{key: k, valid: true, indexes: indexes}
-	s.momentsMu.Unlock()
+	// A corpus with a match missing is served but not cached: one transient
+	// failure must not hide that match until some match file changes.
+	if complete {
+		s.momentsMu.Lock()
+		s.momentsCache = momentsCorpusCache{key: k, valid: true, indexes: indexes}
+		s.momentsMu.Unlock()
+	}
 	return indexes
 }
 
@@ -134,7 +150,7 @@ func (s *Server) safeMomentIndex(f string, force bool) (idx *moments.Index, err 
 	return s.momentIndexFor(f, force)
 }
 
-// corpusCaps is _corpus_caps(): a filter is offered only when every match
+// corpusCaps: a filter is offered only when every match
 // can answer it.
 func corpusCaps(indexes []*moments.Index) map[string]bool {
 	if len(indexes) == 0 {
@@ -281,8 +297,8 @@ func (s *Server) handleAnalyserQuery(w http.ResponseWriter, r *http.Request, _ m
 	}
 	var spec query.Spec
 	if err := json.Unmarshal(specRaw, &spec); err != nil {
-		// Python's evaluate() raises on a spec of the wrong shape too; the
-		// Go decoder reports it before evaluation instead of mid-way.
+		// A spec of the wrong shape is reported by the decoder, before
+		// evaluation rather than mid-way.
 		s.writeJSON(w, http.StatusBadRequest, pyval.NewDict("ok", false,
 			"error", "invalid query spec: "+err.Error(), "fields", sortedFieldNames()))
 		return
@@ -331,8 +347,8 @@ func sortedFieldNames() []any {
 	return stringsToAny(names)
 }
 
-// GET /multi - the Match Analyser; see app.py's multi_round docstring for
-// the four ways in (?match=, ?files=, ?map=, ?scope=all).
+// GET /multi - the Match Analyser. Four ways in: ?match= (one match),
+// ?files= (a chosen set), ?map= (every match on a map), ?scope=all.
 func (s *Server) handleMulti(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 	match, _ := arg(r, "match")
 	mapQ, _ := arg(r, "map")

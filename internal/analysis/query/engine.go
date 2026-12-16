@@ -121,8 +121,7 @@ func asStringSlice(v any) ([]string, bool) {
 }
 
 // eqv: equality that doesn't trip over "1" vs 1 coming back from a URL,
-// and compares strings case-insensitively. Matches analysis/query.py's
-// _eqv().
+// and compares strings case-insensitively.
 func eqv(got, want any) bool {
 	if got == nil || want == nil {
 		return got == nil && want == nil
@@ -141,7 +140,8 @@ func eqv(got, want any) bool {
 	return strings.EqualFold(toStr(got), toStr(want))
 }
 
-// cmpNum matches analysis/query.py's _cmp_num().
+// cmpNum compares a and b numerically with op; false when either is not a
+// number.
 func cmpNum(a, b any, op string) bool {
 	af, ok1 := toFloat(a)
 	bf, ok2 := toFloat(b)
@@ -163,14 +163,15 @@ func cmpNum(a, b any, op string) bool {
 
 // resolve reads a dotted field path off a flattened row. found=false only
 // for an attrs.* key absent from the map (top-level fields are always
-// "present", possibly nil - matching Python's dict always carrying the
-// key). Matches analysis/query.py's _resolve().
+// "present", possibly nil).
 func resolve(row *Row, path string) (val any, found bool) {
 	if strings.HasPrefix(path, "attrs.") {
 		v, ok := row.Attrs[path[6:]]
 		return v, ok
 	}
 	switch path {
+	case "kind":
+		return orNilStr(row.Kind), true
 	case "player":
 		return orNilStr(row.Player), true
 	case "other":
@@ -210,11 +211,9 @@ func optIntPtr(p *int) any {
 	return *p
 }
 
-// testLeaf matches analysis/query.py's _test_leaf(). Panics with a
-// *QueryError on an unknown field/operator - recovered at Evaluate()'s
-// boundary, mirroring Python's raise/propagate-to-caller shape (see
-// types.go's package doc note on why this file uses panic/recover rather
-// than threading an error through every recursive matches() call).
+// testLeaf evaluates one leaf against a row. It panics with a *QueryError
+// on an unknown field/operator; Evaluate recovers it at its boundary, so
+// the recursive matches() needn't thread an error through every call.
 func testLeaf(row *Row, node *Node) bool {
 	field, ok := Fields[node.F]
 	if !ok {
@@ -308,7 +307,7 @@ func testLeaf(row *Row, node *Node) bool {
 }
 
 // matches evaluates one boolean node against one row. An empty/absent
-// node matches everything. Matches analysis/query.py's matches().
+// node matches everything.
 func matches(row *Row, node *Node) bool {
 	if node.isEmpty() {
 		return true
@@ -339,8 +338,8 @@ func matches(row *Row, node *Node) bool {
 	return testLeaf(row, node)
 }
 
-// flatten matches analysis/query.py's flatten() - moment rows for one
-// match index, each stamped with its match context.
+// flatten returns the moment rows of one match index, each stamped with its
+// match context.
 func flatten(index *moments.Index) []Row {
 	out := make([]Row, 0, len(index.Moments))
 	for _, m := range index.Moments {
@@ -357,7 +356,8 @@ func flatten(index *moments.Index) []Row {
 	return out
 }
 
-// scopeOk matches analysis/query.py's _scope_ok().
+// scopeOk reports whether a match index is inside the query's scope (files,
+// maps, modes, played-at range).
 func scopeOk(index *moments.Index, scope *Scope) bool {
 	if scope == nil {
 		return true
@@ -399,8 +399,7 @@ func containsStrQ(ss []string, v string) bool {
 	return false
 }
 
-// Result is Evaluate()'s return shape - matches analysis/query.py's
-// evaluate() return dict.
+// Result is Evaluate()'s return shape.
 type Result struct {
 	Rows        []PublicRow           `json:"rows"`
 	Total       int                   `json:"total"`
@@ -413,7 +412,7 @@ type Result struct {
 	PointsTotal int                   `json:"points_total,omitempty"`
 }
 
-// Evaluate runs spec over indexes. Matches analysis/query.py's evaluate().
+// Evaluate runs spec over indexes.
 func Evaluate(spec *Spec, indexes []*moments.Index) (result *Result, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -458,6 +457,34 @@ func Evaluate(spec *Spec, indexes []*moments.Index) (result *Result, err error) 
 		limit = MaxLimit
 	}
 
+	// Multi-select facets: a field the query already filters on by value
+	// keeps offering its OTHER values, counted as if its own condition were
+	// not there. Otherwise picking "B Site" collapses the Zone list to that
+	// one value and a second zone can never be added (see multiSelectFacets).
+	ms := multiSelectFacets(spec.Where)
+	msRows := make([][]*Row, len(ms))
+	var top []Node
+	if len(ms) > 0 {
+		top = *spec.Where.All
+	}
+	pass := make([]bool, len(top))
+
+	// "Duels won %" needs both sides of the duel: on a kills query the
+	// deaths matching the same filter, and the reverse. Collected in the same
+	// scan, over kill AND death rows, with top-level `kind` conditions
+	// dropped so a Kills chip under "Both" doesn't read 100%.
+	duelUnit := len(kindSet) > 0
+	for k := range kindSet {
+		if k != "kill" && k != "death" {
+			duelUnit = false
+		}
+	}
+	duelWhere := spec.Where
+	if duelUnit {
+		duelWhere = withoutKindLeaves(spec.Where)
+	}
+	var duelRows []*Row
+
 	var hits []*Row
 	scanned := 0
 	for _, index := range indexes {
@@ -468,23 +495,67 @@ func Evaluate(spec *Spec, indexes []*moments.Index) (result *Result, err error) 
 		for i := range rows {
 			scanned++
 			r := &rows[i]
+			if duelUnit && (r.Kind == "kill" || r.Kind == "death") && matches(r, duelWhere) {
+				duelRows = append(duelRows, r)
+			}
 			if !kindSet[r.Kind] {
 				continue
 			}
-			if !matches(r, spec.Where) {
+			if len(ms) == 0 {
+				if matches(r, spec.Where) {
+					hits = append(hits, r)
+				}
 				continue
 			}
-			hits = append(hits, r)
+			failed := 0
+			for j := range top {
+				pass[j] = matches(r, &top[j])
+				if !pass[j] {
+					failed++
+				}
+			}
+			if failed == 0 {
+				hits = append(hits, r)
+			}
+			// A row counts toward facet k when the only conditions it fails
+			// are k's own (failed <= len(own) is a cheap pre-check).
+			for k, f := range ms {
+				if failed > len(f.own) {
+					continue
+				}
+				ok := true
+				for j := range top {
+					if !pass[j] && !f.own[j] {
+						ok = false
+						break
+					}
+				}
+				if ok {
+					msRows[k] = append(msRows[k], r)
+				}
+			}
 		}
 	}
 
 	sortRows(hits, spec.Sort)
 	aggregates := aggregate(hits)
+	if duelUnit && len(hits) > 0 {
+		if rs := duelRate(duelRows); rs != nil {
+			aggregates.Rates = append(aggregates.Rates, *rs)
+		}
+	}
 	facetTop := FacetTop
 	if spec.FacetsAll {
 		facetTop = FacetAllCap
 	}
 	facets := facet(hits, facetTop)
+	for k, f := range ms {
+		if b, ok := facet(msRows[k], facetTop)[f.dist]; ok {
+			facets[f.dist] = b
+		} else {
+			delete(facets, f.dist)
+		}
+	}
 
 	page := hits
 	if len(page) > limit {
@@ -504,6 +575,9 @@ func Evaluate(spec *Spec, indexes []*moments.Index) (result *Result, err error) 
 		if err != nil {
 			return nil, err
 		}
+		if duelUnit {
+			attachDuelRates(b, duelRows)
+		}
 		out.Breakdown = b
 	}
 	if spec.Points {
@@ -512,4 +586,74 @@ func Evaluate(spec *Spec, indexes []*moments.Index) (result *Result, err error) 
 		out.PointsTotal = len(hits)
 	}
 	return out, nil
+}
+
+// withoutKindLeaves is where minus its top-level `kind` conditions (the
+// editable `all` form only; anything else is returned as is).
+func withoutKindLeaves(where *Node) *Node {
+	if where == nil || where.All == nil {
+		return where
+	}
+	kept := make([]Node, 0, len(*where.All))
+	for _, n := range *where.All {
+		if n.F == "kind" {
+			continue
+		}
+		kept = append(kept, n)
+	}
+	return &Node{All: &kept}
+}
+
+// facetFields maps a facet dimension to the field its chips filter on - the
+// server side of static/analyser.js's FACET_FIELD, for the single-valued
+// dimensions only. The teamplay pair lists (by_mate, by_opp) append `has`
+// conditions rather than widening one, and by_map / by_match are scope.
+var facetFields = map[string]string{
+	"by_player": "player", "by_weapon": "weapon", "by_weapon_class": "weapon_class",
+	"by_side": "side", "by_situation": "situation", "by_phase": "round_phase",
+	"by_site": "bomb_site", "by_zone": "zone", "by_buy": "buy_self",
+	"by_kind": "kind", "by_team": "team",
+}
+
+// multiSelect is one facet dimension whose field the query filters on:
+// own[j] marks the top-level conditions that belong to that field.
+type multiSelect struct {
+	dist string
+	own  []bool
+}
+
+// multiSelectFacets finds the facet dimensions to count "as if unfiltered on
+// themselves" (disjunctive faceting): fields with a top-level value condition
+// - eq / in / ne / nin, the operators a facet click writes. Only the editable
+// `all` form is considered; anything nested (an OR group, a negation) is a
+// hand-built query and keeps the plain faceting.
+func multiSelectFacets(where *Node) []multiSelect {
+	if where == nil || where.All == nil {
+		return nil
+	}
+	top := *where.All
+	var out []multiSelect
+	for _, dist := range sortedKeys(facetFields) {
+		field := facetFields[dist]
+		own := make([]bool, len(top))
+		found := false
+		for j, n := range top {
+			if n.F == field && (n.Op == "eq" || n.Op == "in" || n.Op == "ne" || n.Op == "nin") {
+				own[j], found = true, true
+			}
+		}
+		if found {
+			out = append(out, multiSelect{dist: dist, own: own})
+		}
+	}
+	return out
+}
+
+func sortedKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

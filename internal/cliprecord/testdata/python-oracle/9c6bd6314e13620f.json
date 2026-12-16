@@ -1,5 +1,0 @@
-{
-  "test": "TestClipIDAndResolutionMatchPython",
-  "request": "\nimport json, clip_record\ninp = json.loads(sys.stdin.buffer.read().decode('utf-8'))\nout = {\"ids\": [clip_record.clip_id_for(*a) for a in inp[\"ids\"]],\n       \"res\": [list(clip_record.normalize_resolution(*r)) for r in inp[\"res\"]]}\nsys.stdout.write(json.dumps(out))\n\u0000{\"ids\":[[\"de_dust2_20260612_2220_mm\",1000,1256,\"player\"],[\"m\",0,0,\"МасяК\"],[\"x_y\",123456,125000,\"we\\\"ird;name\"]],\"res\":[[1920,1080],[1921,1081],[100,100],[99999,99999],[\"1920\",\"1080\"],[1920.7,1080.2],[null,1080],[0,1080],[-5,10],[\"abc\",10],[true,true],[\"19.5\",10]]}",
-  "output": "{\"ids\": [\"5b2fd33d11ec\", \"d2e38f10bcfd\", \"716cf5b8dbe8\"], \"res\": [[1920, 1080], [1920, 1080], [320, 320], [7680, 7680], [1920, 1080], [1920, 1080], [null, null], [null, null], [null, null], [null, null], [320, 320], [null, null]]}"
-}

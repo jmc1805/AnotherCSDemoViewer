@@ -1,11 +1,9 @@
-// Overwatch add-on extractor - 2nd-pass demo analysis data for the anti-cheat
-// ("Overwatch") tab. Fully independent of cmd/parser: reads the .dem itself and
-// writes a single raw-features JSON. Deleting this binary leaves the main
-// pipeline untouched.
+// Command overwatch is the Overwatch add-on extractor - 2nd-pass demo analysis
+// data for the anti-cheat ("Overwatch") tab. Fully independent of cmd/parser:
+// reads the .dem itself and writes a single raw-features JSON. Deleting this
+// binary leaves the main pipeline untouched.
 //
-// Usage: overwatch -demo <path.dem> -out <overwatch_raw.json>
-//
-// Output (consumed by analysis/ in Python):
+// Output (read by internal/analysis/features):
 //   - players: steamid ↔ name
 //   - kills: enriched (penetration, smoke, blind, noscope, distance)
 //   - damage: with hitgroup + attacker speed (first-bullet HS, hits-moving)
@@ -18,12 +16,14 @@
 //   - first_sights: crosshair divergence when an enemy first becomes spotted
 //   - occlusion[].info / info_rounds / cue_age_hist: the same occluded frames
 //     weighed against what the player - alone, or with their team talking -
-//     could have known (knowledge.go, teaminfo.go, OVERWATCH_TEAM_INFO_PLAN.md)
+//     could have known (knowledge.go, teaminfo.go)
 //
-// Usage: overwatch -demo <path.dem> -out <raw.json> [-map <name>
-//        -zones-dir <analysis_data> -zones-seed <map_zones>] - the map and zone
-//        dirs give callouts their Valve callout zone; without them a callout
-//        is a point.
+// Usage:
+//
+//	overwatch -demo <path.dem> -out <raw.json> [-map <name> -zones-dir <analysis_data> -zones-seed <map_zones>]
+//
+// The map and zone dirs give callouts their Valve callout zone; without them a
+// callout is a point.
 package main
 
 import (
@@ -43,15 +43,13 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/analysis/clipwindow"
 	"github.com/cs2viewer/demoinfocs/internal/analysis/mapzones"
 	"github.com/cs2viewer/demoinfocs/internal/analysis/sound"
+	"github.com/cs2viewer/demoinfocs/internal/demofile"
 )
 
 const (
-	// windowBefore/windowAfter used to be redeclared here, kept in sync
-	// with analysis/clipwindow.py's KILL_CLIP_BEFORE_TICKS/AFTER_TICKS by
-	// convention only (per that file's own header comment). Now both
-	// sides of the Go migration import the same
-	// internal/analysis/clipwindow package instead - see
-	// GO_MIGRATION.md's Phase 1 unification note.
+	// historyLen: per-player frames of history kept for the kill windows -
+	// the kill clip's lead-in (internal/analysis/clipwindow, the same
+	// constant the clips use, so the two cannot drift) plus 8.
 	historyLen = clipwindow.BeforeTicks + 8
 
 	totMaxAngleDeg  = 5.0    // crosshair within this of a spotted enemy = "on target"
@@ -65,7 +63,8 @@ const (
 	maxOccStreaks        = 2000
 )
 
-// Window row column order. Keep analysis/features.py WINDOW_COLS in sync.
+// Window row column order. Keep internal/analysis/features' COL_* indices in
+// sync.
 var windowColumns = []string{
 	"rel_tick",          // 0  frame offset from the kill (-224..32)
 	"a_yaw",             // 1  attacker view yaw (deg)
@@ -128,7 +127,7 @@ type OWOcclusion struct {
 	// where the enemy was. Frames whose audibility could not be decided (the
 	// speed band weapons.vdata leaves open) are in neither count.
 	//
-	// A raw file written before this existed decodes both as 0, which yields a
+	// A raw file without these fields decodes both as 0, which yields a
 	// zero denominator, which the feature layer reports as "no opinion" - the
 	// same answer it gives for a player who genuinely had no such frames. The
 	// two are indistinguishable here and neither produces a score, so nothing
@@ -214,6 +213,11 @@ type pendingWindow struct {
 
 type extractor struct {
 	p dem.Parser
+
+	// round is the round in play, set at RoundStart. GameState's
+	// TotalRoundsPlayed()+1 already names the NEXT round in the seconds
+	// between a round's end and the next start.
+	round int
 
 	names map[uint64]string
 
@@ -302,6 +306,15 @@ type occStreakState struct {
 	// short or over the cap - computeSurprise fills in its bits afterwards.
 	observer  uint64
 	momentIdx int
+}
+
+// roundNum is the round an event belongs to: the one in play, or before the
+// first RoundStart the game state's own count.
+func (c *extractor) roundNum() int {
+	if c.round > 0 {
+		return c.round
+	}
+	return c.p.GameState().TotalRoundsPlayed() + 1
 }
 
 func newExtractor(p dem.Parser) *extractor {
@@ -470,6 +483,7 @@ func (c *extractor) register() {
 	})
 
 	p.RegisterEventHandler(func(e events.RoundStart) {
+		c.round = p.GameState().TotalRoundsPlayed() + 1
 		// New round: aim streaks across the round boundary are meaningless,
 		// and so is anything learned about where the enemy was.
 		c.roundLive = false
@@ -541,7 +555,7 @@ func (c *extractor) register() {
 		// current frame are not final at event-dispatch time.
 		c.damage = append(c.damage, OWDamage{
 			Tick:          p.CurrentFrame(),
-			Round:         p.GameState().TotalRoundsPlayed() + 1,
+			Round:         c.roundNum(),
 			AttackerID:    sidStr(sid(e.Attacker)),
 			VictimID:      sidStr(sid(e.Player)),
 			Weapon:        weaponName(e.Weapon),
@@ -564,7 +578,7 @@ func (c *extractor) register() {
 		killIdx := len(c.kills)
 		c.kills = append(c.kills, OWKill{
 			Tick:          tick,
-			Round:         p.GameState().TotalRoundsPlayed() + 1,
+			Round:         c.roundNum(),
 			AttackerID:    sidStr(sid(e.Killer)),
 			VictimID:      sidStr(sid(e.Victim)),
 			Weapon:        weaponName(e.Weapon),
@@ -685,7 +699,7 @@ func (c *extractor) onFrame() {
 		c.frameCues(&snap, players, spottedBy)
 	}
 	c.recordPlacebo(&snap, spottedBy)
-	round := gs.TotalRoundsPlayed() + 1
+	round := c.roundNum()
 
 	// Pair geometry + spotted state, plus ToT / occlusion / first-sight
 	// bookkeeping. Observer→enemy over opposing, alive pairs.
@@ -743,8 +757,8 @@ func (c *extractor) onFrame() {
 			// same as a wallhack. The silent counters below are the version
 			// that means "knew something unknowable".
 			//
-			// MEASURED, so it is not overstated: re-extracting
-			// gamerlegion-vs-mouz-m3-nuke gives 3.10M occluded pair-frames of
+			// Measured, so it is not overstated: one pro match gives 3.10M
+			// occluded pair-frames of
 			// which 81.7% are silent, and the tracking rate moves 2.03% ->
 			// 1.82% overall (4-17% relative, per player). Silence is the
 			// common case - inside 2500u an enemy is usually holding an angle,
@@ -933,18 +947,35 @@ func (c *extractor) endOccStreak(key [2]uint64, tick int) {
 	}
 }
 
+// Streaks are flushed in key order: the per-player and total caps decide
+// which survive, so map order would make the output differ run to run.
 func (c *extractor) flushStreaks() {
 	tick := c.p.CurrentFrame()
-	for key, s := range c.totStreak {
+	for _, key := range sortedPairKeys(c.totStreak) {
+		s := c.totStreak[key]
 		if s >= totMinEpisode && len(c.totEpisodes[key[0]]) < maxEpisodesPerPlayer {
 			c.totEpisodes[key[0]] = append(c.totEpisodes[key[0]], s)
 		}
 		delete(c.totStreak, key)
 	}
-	for key := range c.occStreak {
+	for _, key := range sortedPairKeys(c.occStreak) {
 		c.endOccStreak(key, tick)
 	}
 	c.prevSpottedByObs = map[[2]uint64]bool{}
+}
+
+func sortedPairKeys[V any](m map[[2]uint64]V) [][2]uint64 {
+	keys := make([][2]uint64, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i][0] != keys[j][0] {
+			return keys[i][0] < keys[j][0]
+		}
+		return keys[i][1] < keys[j][1]
+	})
+	return keys
 }
 
 // ── main ──────────────────────────────────────────────────────────────────────
@@ -961,7 +992,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	f, err := os.Open(*demoPath)
+	// demofile.Open: the demo may be stored zstd-compressed ("x.dem.zst").
+	f, err := demofile.Open(*demoPath)
 	if err != nil {
 		log.Fatalf("open demo: %v", err)
 	}

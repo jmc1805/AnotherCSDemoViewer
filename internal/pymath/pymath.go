@@ -1,19 +1,17 @@
-// Package pymath reproduces the two ways Python aggregates floats that a
-// naive Go loop does not: the built-in sum() and statistics.mean(). Found in
-// Phase 4 of GO_MIGRATION.md, when the route-level parity differ caught a
-// breakdown mean printing 33.26 against Python's 33.27.
+// Package pymath sums and averages floats more precisely than a naive
+// `total += v` loop, with the semantics of Python's sum() and
+// statistics.mean():
 //
-//   - sum() over floats has used compensated (Neumaier) summation since
-//     CPython 3.12, so `sum(vals) / len(vals)` is often one ulp away from a
-//     left-to-right `total += v` - and one ulp is enough to move a value
-//     across a round(x, 2) boundary. Sum is CPython's algorithm, step for
-//     step.
-//   - statistics.mean() sums exact fractions and converts once, so it is the
-//     correctly rounded mean. Mean does the same with math/big.
+//   - Sum uses compensated (Neumaier) summation, so `Sum(vals) / n` can be
+//     one ulp away from a left-to-right loop - and one ulp is enough to move
+//     a value across a round(x, 2) boundary (a breakdown mean printing 33.26
+//     instead of 33.27).
+//   - Mean sums exact fractions with math/big and converts once, so it is
+//     the correctly rounded mean.
 //
-// A leaf package (stdlib only) so the analysis packages that deliberately
-// avoid importing each other can all use it. This is Risk #1 again: a
-// numeric port must match the Python PRIMITIVE, not the formula.
+// Every displayed or cached mean/sum goes through here so the same input
+// always prints the same digits. A leaf package (stdlib only), so the
+// analysis packages, which avoid importing each other, can all use it.
 package pymath
 
 import (
@@ -22,13 +20,13 @@ import (
 )
 
 // Sum is Python's sum(vals) for float items (start=0): the int start is
-// added to the first item, then CPython's cs_add/cs_to_double compensated
-// summation (Objects/bltinmodule.c, 3.12+).
+// added to the first item, then Neumaier compensated summation, step for
+// step as Python 3.12+ does it.
 func Sum(vals []float64) float64 {
 	if len(vals) == 0 {
 		return 0
 	}
-	hi := 0.0 + vals[0] // int 0 + float, as PyNumber_Add does
+	hi := 0.0 + vals[0] // start (0) + first item: turns -0.0 into 0.0
 	lo := 0.0
 	for _, x := range vals[1:] {
 		t := hi + x
@@ -55,8 +53,8 @@ func SumFunc[T any](vals []T, f func(T) float64) float64 {
 }
 
 // Mean is statistics.mean(vals) for float data: the exact rational mean,
-// correctly rounded to a float. ok is false for empty input (Python raises
-// StatisticsError). Non-finite inputs fall back to Sum/len.
+// correctly rounded to a float. ok is false for empty input. Non-finite
+// inputs fall back to Sum/len.
 func Mean(vals []float64) (float64, bool) {
 	if len(vals) == 0 {
 		return 0, false

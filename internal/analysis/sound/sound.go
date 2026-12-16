@@ -4,14 +4,13 @@
 // The browser needs these numbers to draw audibility rings; the Overwatch
 // analysis needs them to answer a different and much more consequential
 // question - "could this player legitimately have known where that enemy
-// was?" - so the table lives in both languages and sound_parity_test.go reads
-// the JavaScript as text and fails if the two drift. Same arrangement, and the
+// was?" - so the table lives in both languages and a test reads the
+// JavaScript as text and fails if the two drift. Same arrangement, and the
 // same reason, as internal/maps ↔ static/maps.logic.js.
 //
-// CS2_SOUND.md is the research behind every constant and
-// tools/extract_sound_params.py re-derives them from the game's own VPK. Do
-// not adjust one by eye; the point of keeping a pair of files is that neither
-// is a place where a number can be quietly nudged.
+// tools/assets/extract_sound_params.py re-derives every constant from the
+// game's own VPK. Do not adjust one by eye; the point of keeping a pair of
+// files is that neither is a place where a number can be quietly nudged.
 package sound
 
 import (
@@ -38,13 +37,13 @@ const (
 
 // GrenadeThrow is how far a grenade throw is heard: Flashbang.Throw,
 // Decoy.Throw and Grenade.Throw.Gear all end at 1100u (the pin pull,
-// Flashbang.PullPin, at 1107u). Transcribed 2026-09-18 with
-// tools/extract_sound_params.py --all. It localises the THROWER, which is why
-// cmd/overwatch counts it as information; the 2D viewer does not draw it, so
-// it is not in Radii and sound.logic.js has no twin to keep in parity.
+// Flashbang.PullPin, at 1107u), per tools/assets/extract_sound_params.py
+// --all. It localises the THROWER, which is why cmd/overwatch counts it as
+// information; the 2D viewer does not draw it, so it is not in Radii and
+// sound.logic.js has no twin to keep in step.
 const GrenadeThrow = 1100.0
 
-// Radii is the same table under the keys sound.logic.js uses, so the parity
+// Radii is the same table under the keys sound.logic.js uses, so the drift
 // test can compare the two without spelling the pairing out a second time.
 var Radii = map[string]float64{
 	"footstep":    Footstep,

@@ -82,7 +82,31 @@ func (s *Server) guardRequest(r *http.Request) string {
 	if !sameOrigin(r) {
 		return "Cross-site request refused: only pages served by this app may change its data."
 	}
+	if localOnlyPaths[r.URL.Path] && !fromLoopback(r) {
+		return "This setting names a program or install folder on this computer and can only be " +
+			"changed from this computer."
+	}
 	return ""
+}
+
+// localOnlyPaths are the routes that point the app at executables or install
+// folders it later runs or reads. Over the LAN they would let another device
+// make this machine run a file it uploaded (a demo upload is stored as-is), so
+// they are accepted from the loopback interface only.
+var localOnlyPaths = map[string]bool{
+	"/settings/cs2-game-dir":       true,
+	"/settings/clip-paths":         true,
+	"/settings/source2viewer-path": true,
+	"/app/quit":                    true,
+}
+
+func fromLoopback(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
 }
 
 // allowedHostSet is the extra Host names: the machine's own name (and its

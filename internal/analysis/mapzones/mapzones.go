@@ -1,7 +1,5 @@
-// Package mapzones is the Go destination for analysis/mapzones.py, per
-// GO_MIGRATION.md's Phase 1 - Valve's own named callout regions
-// (env_cs_place entities), lazily loaded per canonical map name and cached
-// in memory.
+// Package mapzones serves Valve's own named callout regions (env_cs_place
+// entities), lazily loaded per canonical map name and cached in memory.
 //
 // Two places a map's zones can live, the install's own extraction winning
 // when both exist:
@@ -15,16 +13,6 @@
 // false) rather than erroring - every lookup here must stay total, since
 // an uncalibrated or freshly-added map is a normal, expected state, not an
 // error.
-//
-// NO PYTHON TEST ORACLE EXISTS for analysis/mapzones.py (confirmed: no
-// test/mapzones*.py file in the repo) - this port's tests are written
-// directly against the docstring/algorithm rather than translated from a
-// fixture, which is lower-risk here than it would be for a statistically
-// dense function (see matchsummary's oracle note for the contrast) because
-// the logic is simple, deterministic axis-aligned-box containment with no
-// tuned constants - but it is still flagged, per GO_MIGRATION.md's
-// convention of calling out where the "oracle, never re-derive" rule
-// couldn't be followed.
 package mapzones
 
 import (
@@ -32,14 +20,16 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/cs2viewer/demoinfocs/internal/maps"
 )
 
 // Zone is one Valve env_cs_place callout region: an axis-aligned box plus
-// its name (e.g. "LongA", "MidDoors"). Matches the shape written by
-// mapzone_extract.py / tools/extract_map_zones.mjs.
+// its name (e.g. "LongA", "MidDoors"). The shape written by
+// internal/assets' zone extraction and tools/assets/extract_map_zones.mjs.
 type Zone struct {
 	Name string     `json:"name"`
 	Mins [3]float64 `json:"mins"`
@@ -47,18 +37,14 @@ type Zone struct {
 }
 
 // Store loads and queries zone data, caching every result (including a
-// miss) per canonical map name for the store's lifetime - matches
-// analysis/mapzones.py's module-level _CACHE, which is deliberately
-// "cache forever, including misses" since zone data is static for a
-// process's run (see that file's comment). A Go map's two-value read
-// (v, ok := cache[key]) is what lets a cached "no zones for this map" be
-// represented at all, distinct from "never looked up" - a plain nil-slice
-// zero value can't do that on its own.
+// miss) per canonical map name for the store's lifetime: zone data is
+// static while the process runs. The map's two-value read (v, ok :=
+// cache[key]) is what tells a cached "no zones for this map" apart from
+// "never looked up".
 type Store struct {
 	// AnalysisDataDir/SeedDir are paths.Config's AnalysisDataDir and
 	// MapZonesSeedDir - passed explicitly (not read from a global) so this
-	// package has no hidden dependency on process-wide state, matching
-	// this migration's paths.go pattern.
+	// package has no hidden dependency on process-wide state.
 	AnalysisDataDir string
 	SeedDir         string
 
@@ -107,17 +93,45 @@ func (s *Store) load(canon string) []Zone {
 	return zones
 }
 
+// Zones returns every callout region of a map (nil when it has none), for
+// the browser - static/zones.logic.js runs the same smallest-box lookup on
+// the client, so the Multi Match Analyser can name a player's zone at every
+// frame without a request per frame. The slice is shared: don't modify it.
+func (s *Store) Zones(mapName string) []Zone {
+	return s.load(maps.Canonical(mapName))
+}
+
+// Reset forgets every loaded map, so zones extracted while the app runs are
+// read on the next lookup.
+func (s *Store) Reset() {
+	s.mu.Lock()
+	s.cache = map[string][]Zone{}
+	s.mu.Unlock()
+}
+
+// ModTime is the modification time of the zone file a lookup for mapName
+// reads (the extracted file, else the seed), or the zero time when neither
+// exists. Caches built from zones compare against it.
+func (s *Store) ModTime(mapName string) time.Time {
+	canon := maps.Canonical(mapName)
+	for _, p := range []string{s.zonesPath(canon), s.seedPath(canon)} {
+		if info, err := os.Stat(p); err == nil {
+			return info.ModTime()
+		}
+	}
+	return time.Time{}
+}
+
 // HasZones is the "has_zones" cap: whether this map's callout regions have
 // actually been extracted. A map with no zone file must hide the Zone
-// filter, not show one that always answers "unknown". Matches
-// analysis/mapzones.py's has_zones().
+// filter, not show one that always answers "unknown".
 func (s *Store) HasZones(mapName string) bool {
 	return len(s.load(maps.Canonical(mapName))) > 0
 }
 
 // ZoneOf returns the smallest Valve-named callout region containing
 // (x, y[, z]), or "" when the map has no zone data or the point falls
-// outside every box. Matches analysis/mapzones.py's zone_of().
+// outside every box.
 //
 // Boxes are exact axis-aligned volumes - env_cs_place entities are
 // authored as literal box brushes - so the smallest CONTAINING box is the
@@ -128,14 +142,8 @@ func (s *Store) HasZones(mapName string) bool {
 // execute's centroid, an old parse) still gets a 2D-only match rather than
 // no zone at all - it just can't disambiguate two floors stacked in the
 // same X/Y footprint on Nuke/Vertigo, which is exactly the case z exists
-// to resolve when it IS available.
-//
-// Unlike analysis/mapzones.py, x and y themselves are plain (non-optional)
-// float64 here rather than accepting a "missing" state - every real caller
-// (moments.py's index-build pass) already guards for a moment having a
-// position before calling this, so "x is None" was never actually reached
-// in practice; making that a Go type-level guarantee instead of a runtime
-// check is a deliberate, documented simplification, not an oversight.
+// to resolve when it IS available. x and y are required: callers check that
+// a moment has a position before asking.
 func (s *Store) ZoneOf(mapName string, x, y float64, z *float64) string {
 	zone, _ := s.ZoneAt(mapName, x, y, z)
 	return zone.Name
@@ -204,3 +212,39 @@ func (s *Store) ZoneUnder(mapName string, x, y, z float64) string {
 	}
 	return best.Name
 }
+
+// Label is a callout name as people say it: "BombsiteB" → "B Site",
+// "CTSpawn" → "CT Spawn", "TopofMid" → "Top of Mid", "MidDoors" →
+// "Mid Doors". Same rules as static/zones.logic.js's label(); the Go and JS
+// tests read the same shared label cases.
+func Label(name string) string {
+	if len(name) == len("BombsiteA") && strings.HasPrefix(name, "Bombsite") && isUpper(name[8]) {
+		return name[8:] + " Site"
+	}
+	b := []byte(name)
+	var out []byte
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		// "…of" glued to the next word: TopofMid, BackofB.
+		if i > 0 && c == 'o' && i+2 < len(b) && b[i+1] == 'f' && isLower(b[i-1]) && isUpper(b[i+2]) {
+			out = append(out, " of "...)
+			i++
+			continue
+		}
+		if i > 0 && len(out) > 0 && out[len(out)-1] != ' ' {
+			prev := b[i-1]
+			switch {
+			case isLower(prev) && (isUpper(c) || isDigit(c)): // MidDoors, Stairs2
+				out = append(out, ' ')
+			case isUpper(prev) && isUpper(c) && i+1 < len(b) && isLower(b[i+1]): // CTSpawn, ABoost
+				out = append(out, ' ')
+			}
+		}
+		out = append(out, c)
+	}
+	return strings.Join(strings.Fields(string(out)), " ")
+}
+
+func isUpper(c byte) bool { return c >= 'A' && c <= 'Z' }
+func isLower(c byte) bool { return c >= 'a' && c <= 'z' }
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }

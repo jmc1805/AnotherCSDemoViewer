@@ -1,6 +1,7 @@
 package assets
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cs2viewer/demoinfocs/internal/cliprecord"
 	"github.com/cs2viewer/demoinfocs/internal/maps"
@@ -19,7 +21,7 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/pyval"
 )
 
-// Zone extraction: mapzone_extract.py. Source2Viewer-CLI decompiles a map's
+// Zone extraction. Source2Viewer-CLI decompiles a map's
 // entity lump and exports each env_cs_place's block model as glTF; an
 // entity's origin/angles/scales plus its model's local AABB give an exact
 // world-space box per named callout region.
@@ -32,7 +34,7 @@ var (
 	modelRe         = regexp.MustCompile(`model` + pySpace + `+resource_name:"([^"]+)"`)
 )
 
-// CalibratedMaps matches calibrated_maps(): MAP_LIBRARY's keys, read from
+// CalibratedMaps returns MAP_LIBRARY's keys, read from
 // static/match2d.logic.js as text.
 func CalibratedMaps(cfg *paths.Config) []string {
 	raw, err := os.ReadFile(filepath.Join(cfg.StaticDir, "match2d.logic.js"))
@@ -50,10 +52,10 @@ func CalibratedMaps(cfg *paths.Config) []string {
 	return out
 }
 
-// ZonesDir matches zones_dir().
+// ZonesDir is where this install's extracted zone files are written.
 func ZonesDir(cfg *paths.Config) string { return filepath.Join(cfg.AnalysisDataDir, "map_zones") }
 
-// ExtractedMaps matches extracted_maps(): canonical map names with zone data
+// ExtractedMaps returns the canonical map names with zone data
 // in this install's extraction or the committed seed.
 func ExtractedMaps(cfg *paths.Config) []string {
 	set := map[string]bool{}
@@ -85,10 +87,18 @@ func loadTextSetting(path string) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// ResolveCLI matches resolve_cli(): the dedicated setting, then a sibling of
+// IsSource2ViewerCLIName reports whether path names the Source2Viewer CLI
+// binary. The configured path is executed, so anything else - in particular
+// an uploaded file under the data dir - is refused.
+func IsSource2ViewerCLIName(path string) bool {
+	base := filepath.Base(strings.ReplaceAll(path, `\`, "/"))
+	return strings.EqualFold(base, "Source2Viewer-CLI") || strings.EqualFold(base, "Source2Viewer-CLI.exe")
+}
+
+// ResolveCLI finds Source2Viewer-CLI: the dedicated setting, then a sibling of
 // the GUI app's setting, then PATH. "" when none is found.
 func ResolveCLI(cfg *paths.Config) string {
-	if direct := loadTextSetting(filepath.Join(cfg.AnalysisDataDir, "source2viewer_cli")); direct != "" && isFile(direct) {
+	if direct := loadTextSetting(filepath.Join(cfg.AnalysisDataDir, "source2viewer_cli")); direct != "" && isFile(direct) && IsSource2ViewerCLIName(direct) {
 		return direct
 	}
 	if gui := loadTextSetting(filepath.Join(cfg.AnalysisDataDir, "source2viewer_path")); gui != "" {
@@ -145,8 +155,9 @@ func vecField(block, key string) ([]float64, bool, error) {
 	return out, true, nil
 }
 
-// pyFloat is Python's float(str): surrounding whitespace allowed, as are
-// "inf"/"nan" spellings and underscores between digits.
+// pyFloat parses a number the way Python's float(str) does: surrounding
+// whitespace allowed, as are "inf"/"nan" spellings and underscores between
+// digits (the entity lump's text can carry any of these).
 func pyFloat(s string) (float64, error) {
 	s = strings.TrimSpace(s)
 	switch strings.ToLower(strings.TrimLeft(s, "+-")) {
@@ -165,7 +176,8 @@ func pyFloat(s string) (float64, error) {
 	return v, nil
 }
 
-// ParseEnvCsPlaces matches parse_env_cs_places().
+// ParseEnvCsPlaces reads every env_cs_place entity (name, origin, angles,
+// scales, model) from a decompiled entity lump.
 func ParseEnvCsPlaces(text string) ([]Place, error) {
 	blocks := blockSplitRe.Split(text, -1)
 	var out []Place
@@ -179,7 +191,7 @@ func ParseEnvCsPlaces(text string) ([]Place, error) {
 			return nil, err
 		}
 		model := modelRe.FindStringSubmatch(b)
-		// Python tests truthiness: an empty name or an empty origin list skips.
+		// An empty name or an empty origin list skips the entity.
 		if name == "" || !hasOrigin || len(origin) == 0 || model == nil {
 			continue
 		}
@@ -202,8 +214,8 @@ func ParseEnvCsPlaces(text string) ([]Place, error) {
 	return out, nil
 }
 
-// LocalAABB matches local_aabb_for(): the first VEC3 accessor's min/max in
-// the model's *_physics.gltf, or ok=false.
+// LocalAABB is the first VEC3 accessor's min/max in the model's
+// *_physics.gltf, or ok=false.
 func LocalAABB(gltfRoot, mapName, modelResource string) (min, max []float64, ok bool) {
 	stem, _ := splitext(filepath.Base(filepath.FromSlash(modelResource)))
 	raw, err := os.ReadFile(filepath.Join(gltfRoot, "maps", mapName, "entities", stem+"_physics.gltf"))
@@ -228,10 +240,10 @@ func LocalAABB(gltfRoot, mapName, modelResource string) (min, max []float64, ok 
 	return nil, nil, false
 }
 
-// WorldAABB matches world_aabb(): scale the local box's eight corners, rotate
-// them by Valve's AngleMatrix unless the angles are identity, take min/max
-// per axis, then translate by the origin - in that order, so the float
-// results are Python's bit for bit.
+// WorldAABB scales the local box's eight corners, rotates them by Valve's
+// AngleMatrix unless the angles are identity, takes min/max per axis, then
+// translates by the origin - in that order (tools/assets/extract_map_zones.mjs
+// does the same), since a different order changes the float results.
 func WorldAABB(localMin, localMax, origin, angles, scales []float64) (mins, maxs []float64, rotated bool) {
 	identity := true
 	for _, a := range angles {
@@ -273,7 +285,7 @@ func WorldAABB(localMin, localMax, origin, angles, scales []float64) (mins, maxs
 	for i := 0; i < 3; i++ {
 		lo, hi := world[0][i], world[0][i]
 		for _, c := range world[1:] {
-			if c[i] < lo { // Python's min(): the first of equal values wins
+			if c[i] < lo { // the first of equal values wins
 				lo = c[i]
 			}
 			if c[i] > hi {
@@ -291,11 +303,10 @@ type Zone struct {
 	Mins, Maxs []float64
 }
 
-// entityLumpPath matches _entity_lump_path(): Source2Viewer-CLI 19.x writes
+// entityLumpPath: Source2Viewer-CLI 19.x writes
 // <out>/maps/<map>/entities/default_ents.vents where older builds wrote the
-// file <out> itself. Accepting only the old form made every extraction fail
-// with a current CLI - found porting this module (GO_MIGRATION.md Phase 5)
-// and fixed in mapzone_extract.py and tools/extract_map_zones.mjs too.
+// file <out> itself. Both forms are accepted; accepting only the old one
+// would make every extraction fail with a current CLI.
 func entityLumpPath(out, mapName string) string {
 	if isFile(out) {
 		return out
@@ -307,12 +318,22 @@ func entityLumpPath(out, mapName string) string {
 	return ""
 }
 
-// runCLI is subprocess.run(check=True, capture_output=True) for the CLI - a
+// cliTimeout bounds one Source2Viewer-CLI run: a hung CLI must not hold the
+// zone job (and its one-at-a-time slot) forever.
+const cliTimeout = 10 * time.Minute
+
+// runCLI runs the CLI with a timeout, failing on a non-zero exit; it is a
 // helper process, so it gets no console window (procutil).
 var runCLI = func(cli string, args ...string) error {
-	cmd := exec.Command(cli, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), cliTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cli, args...)
 	cmd.SysProcAttr = procutil.SysProcAttr()
+	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return fmt.Errorf("Command '%s' timed out after %s", cli, cliTimeout)
+	}
 	if err != nil {
 		var ee *exec.ExitError
 		if asExit(err, &ee) {
@@ -324,7 +345,7 @@ var runCLI = func(cli string, args ...string) error {
 	return nil
 }
 
-// ExtractMap matches extract_map(): the zones of one map, or ok=false for
+// ExtractMap returns the zones of one map, or ok=false for
 // "skip this map, not a hard failure".
 func ExtractMap(mapName, cli, gameDir string, log func(string)) ([]Zone, bool) {
 	vpk := resolveMapVPK(gameDir, mapName)
@@ -390,8 +411,8 @@ func ExtractMap(mapName, cli, gameDir string, log func(string)) ([]Zone, bool) {
 	return zones, true
 }
 
-// zonesJSON is json.dump(zones, f, indent=2): the file Python writes, byte
-// for byte (floats as repr, ensure_ascii, ", "/": " with indent).
+// zonesJSON is the map_zones/<map>.json text: json.dump(zones, indent=2)
+// format (floats as repr, ensure_ascii, ", "/": " with indent).
 func zonesJSON(zones []Zone) (string, error) {
 	list := make([]any, len(zones))
 	for i, z := range zones {
@@ -407,8 +428,8 @@ func zonesJSON(zones []Zone) (string, error) {
 	return pyval.Dumps(list, pyval.DumpOptions{ItemSep: ", ", KeySep: ": ", EnsureASCII: true, Indent: "  "})
 }
 
-// RunZones matches run(): extract the given maps (default: every calibrated
-// map) and write map_zones/<canonical>.json for each that produced zones.
+// RunZones extracts the given maps (default: every calibrated
+// map) and writes map_zones/<canonical>.json for each that produced zones.
 // -> (ok, one-line message, log lines); never an error of its own, so the
 // route reports failures instead of answering 500.
 func RunZones(cfg *paths.Config, mapNames []string, onLog func(string)) (bool, string, []string) {

@@ -1,24 +1,16 @@
-// Package query is the Go destination for analysis/query.py, per
-// GO_MIGRATION.md's Phase 3: the boolean predicate engine over
+// Package query is the boolean predicate engine over
 // internal/analysis/moments's moment index - what backs the Multi Match
-// Analyser's Find tab.
+// Analyser's Find tab: filter, aggregate, facet, break down and plot
+// moment rows across many matches.
 //
-// DESIGN NOTE (the real design departure GO_MIGRATION.md's Phase 3 entry
-// calls out): Python's query engine works because a moment row is a plain
-// dict and `node['f']`/`row.get(path)` are duck-typed. Go has no
-// equivalent, so this package leans on two things instead: a typed `Node`
-// AST for the boolean tree (all/any/not/leaf), and `any` for exactly the
-// two places genuine dynamic typing is unavoidable - a leaf's comparison
-// value (`Node.V`, decoded from client JSON: bool/float64/string/slice)
-// and a moment's `Attrs` map (built by internal/analysis/moments, same
-// convention). This is not a shortcut; it is the same shape
-// GO_MIGRATION.md predicted for this exact file before it was written.
+// Typing: a typed `Node` AST holds the boolean tree (all/any/not/leaf), and
+// `any` is used in exactly the two places dynamic typing is unavoidable - a
+// leaf's comparison value (`Node.V`, decoded from client JSON:
+// bool/float64/string/slice) and a moment's `Attrs` map (built by
+// internal/analysis/moments, same convention).
 //
-// A second consequence, also predicted: Go's encoding/json marshals maps
-// in sorted-key order where Python dict order is insertion order, so any
-// parity differ comparing this package's JSON output to query.py's must be
-// JSON-semantic (parse, then compare), never textual - see
-// GO_MIGRATION.md's Risk #8.
+// encoding/json writes map keys sorted, so compare this package's JSON
+// output by value (parse, then compare), never as text.
 package query
 
 import (
@@ -27,8 +19,8 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/analysis/moments"
 )
 
-// Units matches analysis/query.py's UNITS - result granularity, each
-// naming the moment kinds it draws from.
+// Units are the result granularities, each naming the moment kinds it
+// draws from.
 var Units = map[string][]string{
 	"kill":      {"kill"},
 	"death":     {"death"},
@@ -37,12 +29,20 @@ var Units = map[string][]string{
 	"multikill": {"multikill"},
 	"utility":   {"smoke", "molotov", "flash", "he"},
 	"flash":     {"flash"},
+	// One grenade type each, like "flash", so the Find tab's Utility switch
+	// reads All · Smokes · Flashes · HE · Molotovs.
+	"smoke":     {"smoke"},
+	"he":        {"he"},
+	"molotov":   {"molotov"},
 	"round":     {"round"},
 	"trade":     {"trade"},
 	"support":   {"support"},
 	"execute":   {"execute"},
 	"crossfire": {"crossfire"},
 	"teamplay":  {"trade", "support", "execute", "crossfire"},
+	// Where players stood - one row per stay in a callout zone
+	// (moments/zonevisits.go).
+	"position": {"zone_visit"},
 }
 
 const (
@@ -57,7 +57,7 @@ const (
 	FacetAllCap = 1000
 )
 
-// QueryError is a malformed spec - matches analysis/query.py's QueryError.
+// QueryError is a malformed spec (answered with a 400).
 type QueryError struct{ Msg string }
 
 func (e *QueryError) Error() string { return e.Msg }
@@ -68,11 +68,10 @@ func queryErrorf(format string, args ...any) *QueryError {
 
 // Node is one boolean-tree node of a query spec's `where` clause. Exactly
 // one of All/Any/Not is set for an internal node, or F/Op/V for a leaf; a
-// zero-value Node (or a nil *Node) matches everything, mirroring Python's
-// falsy-dict / None check in matches(). Pointers on All/Any distinguish an
-// explicit empty list (`{"all": []}`, vacuously true) from the key being
-// absent altogether - a plain slice field can't make that distinction
-// through encoding/json.
+// zero-value Node (or a nil *Node) matches everything. Pointers on All/Any
+// distinguish an explicit empty list (`{"all": []}`, vacuously true) from
+// the key being absent altogether - a plain slice field can't make that
+// distinction through encoding/json.
 type Node struct {
 	All *[]Node `json:"all,omitempty"`
 	Any *[]Node `json:"any,omitempty"`
@@ -86,9 +85,9 @@ func (n *Node) isEmpty() bool {
 	return n == nil || (n.All == nil && n.Any == nil && n.Not == nil && n.F == "")
 }
 
-// Scope narrows which match indexes a query runs over. Matches
-// analysis/query.py's `scope` dict - Kind carries the client's "all maps"
-// sentinel and is otherwise ignored (test_query_scope_ignores_unknown_keys).
+// Scope narrows which match indexes a query runs over. Kind carries the
+// client's "all maps" sentinel and is otherwise ignored, as are unknown
+// keys.
 type Scope struct {
 	Kind       string   `json:"kind,omitempty"`
 	Files      []string `json:"files,omitempty"`
@@ -98,8 +97,7 @@ type Scope struct {
 	PlayedTo   int64    `json:"played_to,omitempty"`
 }
 
-// Spec is a full query request. Matches analysis/query.py's evaluate()
-// parameter shape.
+// Spec is a full query request.
 type Spec struct {
 	Unit    string   `json:"unit,omitempty"`
 	Kinds   []string `json:"kinds,omitempty"`
@@ -116,7 +114,8 @@ type Spec struct {
 	FacetsAll bool `json:"facets_all,omitempty"`
 }
 
-// FieldDef is one FIELDS entry. Matches analysis/query.py's _f() shape.
+// FieldDef is one filterable field: its row path, label, type, group, and
+// optional enum values, capability gate and help text.
 type FieldDef struct {
 	Path        string
 	Label       string
@@ -132,8 +131,7 @@ func f(path, label, typ, group string) FieldDef {
 }
 
 // Fields is the filterable surface - the single source of truth the
-// client's filter panel is built from. Matches analysis/query.py's FIELDS
-// verbatim (path, label, type, group, values, requires_cap, help).
+// client's filter panel is built from.
 var Fields = buildFields()
 
 func buildFields() map[string]FieldDef {
@@ -265,7 +263,37 @@ func buildFields() map[string]FieldDef {
 	add("team_damage", f("attrs.team_damage", "Team damage", "number", "Utility"))
 	add("friendly_blind_time", f("attrs.friendly_blind_time", "Teammate blind time (s)", "number", "Utility"))
 	add("enemies_hit", f("attrs.enemies_hit", "Enemies hit", "number", "Utility"))
+	// Smoke effect (moments/smokeeffect.go).
+	facing := f("attrs.enemies_facing", "Enemies holding toward it", "number", "Utility")
+	facing.RequiresCap = "has_zones"
+	facing.Help = "On a smoke: enemies holding still and looking toward it when it bloomed, within 2500 u. Read from where they stood and looked, with no line-of-sight test, so a smoke behind a wall can count."
+	add("enemies_facing", facing)
+	gaveUp := f("attrs.enemies_gave_up", "Enemies who gave up", "number", "Utility")
+	gaveUp.RequiresCap = "has_zones"
+	gaveUp.Help = "On a smoke: of the enemies holding toward it, how many turned away (for a second) or backed off 300 u within 5 s. Dying in that time does not count. About 12% of holders do this anyway with no smoke, against 18% after one - compare over many smokes, not one."
+	add("enemies_gave_up", gaveUp)
 
+	// What makes the "Moment type" facet clickable, on a unit that spans
+	// several kinds.
+	kind := f("kind", "Moment type", "enum", "Match")
+	kind.Values = []any{"kill", "death", "clutch", "multikill", "smoke", "molotov", "flash", "he",
+		"round", "trade", "support", "execute", "crossfire", "zone_visit"}
+	add("kind", kind)
+
+	// Zone visits (unit "position").
+	duration := f("attrs.duration", "Time in zone (s)", "number", "Position")
+	duration.RequiresCap = "has_zones"
+	duration.Help = "How long the player stayed in the zone, from entering until leaving it (or dying)."
+	add("duration", duration)
+	tLeft := f("attrs.t_left", "Left zone at (s into round)", "number", "Position")
+	tLeft.RequiresCap = "has_zones"
+	add("t_left", tLeft)
+	diedHere := f("attrs.died_here", "Died in the zone", "bool", "Position")
+	diedHere.RequiresCap = "has_zones"
+	add("died_here", diedHere)
+	killsHere := f("attrs.kills_here", "Kills from the zone", "number", "Position")
+	killsHere.RequiresCap = "has_zones"
+	add("kills_here", killsHere)
 	add("map", f("map", "Map", "enum", "Match"))
 	add("mode", f("mode", "Mode", "enum", "Match"))
 	add("match", f("match", "Match file", "enum", "Match"))
@@ -274,9 +302,9 @@ func buildFields() map[string]FieldDef {
 	return m
 }
 
-// Row is one flattened moment row, stamped with its match context - the
-// Go analog of analysis/query.py's flatten()'s per-row dict. See
-// moments.Moment's own doc comment for why Attrs is map[string]any.
+// Row is one flattened moment row, stamped with its match context (see
+// flatten). See moments.Moment's own doc comment for why Attrs is
+// map[string]any.
 type Row struct {
 	Kind        string
 	Match       string

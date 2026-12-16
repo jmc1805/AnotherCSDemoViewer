@@ -1,16 +1,16 @@
 /**
  * sound.logic.js - what can be HEARD on the map right now, and from how far.
  *
- * The 2D replayer's audibility layer used to draw footsteps and nothing else,
- * which is misleading in the direction that matters: a footstep carries 1100
- * units, an unsuppressed gunshot 2869, and the bomb plant 4100. Showing only
+ * The audibility layer draws every sound class, not just footsteps: a
+ * footstep carries 1100 units, an unsuppressed gunshot 2869, and the bomb
+ * plant 4100. Showing only
  * the quietest of the three makes the map look far safer than it is.
  *
  * EVERY RADIUS BELOW IS TRANSCRIBED FROM CS2'S OWN SOUNDEVENT FILES, and
- * `tools/extract_sound_params.py` re-derives them from the VPK and fails on a
- * mismatch - the same contract `tools/extract_map_calibration.mjs` has for
- * radar calibration. Do not adjust one by eye. `CS2_SOUND.md` is the research;
- * the three things it establishes that this module has to encode are:
+ * `tools/assets/extract_sound_params.py` re-derives them from the VPK and fails on a
+ * mismatch - the same contract `tools/assets/extract_map_calibration.mjs` has for
+ * radar calibration. Do not adjust one by eye. The three things the
+ * soundevent research establishes that this module has to encode are:
  *
  *   1. CS2 has no radii. Each soundevent carries a `distance_volume_mapping_
  *      curve` of (distance, volume) keyframes, and `soundstacks_csgo_mega`

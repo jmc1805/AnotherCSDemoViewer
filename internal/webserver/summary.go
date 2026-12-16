@@ -12,11 +12,11 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/pyval"
 )
 
-// SummarySchema matches app.py's SUMMARY_SCHEMA: bump when a summary row's
+// SummarySchema versions the dashboard's summary rows: bump when a row's
 // shape changes; older rows are rebuilt on the next read.
-const SummarySchema = 4
+const SummarySchema = 5
 
-// overwatchFlagCount is _overwatch_flag_count(): (players at level 'high',
+// overwatchFlagCount is (players at level 'high',
 // cache mtime), or (nil, 0) when no Overwatch analysis is cached.
 func (s *Server) overwatchFlagCount(stem string) (any, int64) {
 	cache := filepath.Join(s.cfg.ProcessedDir, stem+".overwatch.json")
@@ -40,7 +40,7 @@ func (s *Server) overwatchFlagCount(stem string) (any, int64) {
 	return flags, info.ModTime().Unix()
 }
 
-// buildSummaryEntry is _build_summary_entry(): nil when the match JSON
+// buildSummaryEntry builds one dashboard row; nil when the match JSON
 // cannot load.
 func (s *Server) buildSummaryEntry(m *matchMeta) *pyval.Dict {
 	real := s.matchPath(m.File)
@@ -65,8 +65,8 @@ func (s *Server) buildSummaryEntry(m *matchMeta) *pyval.Dict {
 		}
 		return out
 	}
-	// avg_rank() returns the int 0 for "no ranked players" and round()ed
-	// floats otherwise; the literal stays what Python writes.
+	// AvgRank is the int 0 for "no ranked players" and a rounded float
+	// otherwise; the stored literal keeps that distinction.
 	var avg, sortVal any = int64(0), int64(0)
 	if rank.N > 0 {
 		avg, sortVal = rank.Avg, rank.Sort
@@ -116,7 +116,8 @@ func (s *Server) summaryEntryIsStale(entry any, m *matchMeta) bool {
 	return !pyEqualInt(e.GetOr("overwatch_mtime", int64(0)), owMtime)
 }
 
-// pyEqualInt is Python's `value == n` for a JSON-loaded value and an int.
+// pyEqualInt reports whether a JSON-loaded value equals the int n (a float
+// equal to n counts, as does a bool for 0/1).
 func pyEqualInt[T int | int64](v any, n T) bool {
 	switch x := v.(type) {
 	case bool:
@@ -133,7 +134,7 @@ func pyEqualInt[T int | int64](v any, n T) bool {
 	return false
 }
 
-// matchSummaryIndex is _match_summary_index(files): rows for all (files ==
+// matchSummaryIndex returns the match-summary rows for all (files ==
 // nil) or the given matches, rebuilding stale rows and - on a full sweep -
 // pruning deleted ones. Self-healing on every call.
 func (s *Server) matchSummaryIndex(files []string) []any {
@@ -180,8 +181,7 @@ func (s *Server) matchSummaryIndex(files []string) []any {
 	return rows
 }
 
-// updateMatchIndex is _update_match_index(): eagerly rebuild one row at
-// parse time.
+// updateMatchIndex eagerly rebuilds one row at parse time.
 func (s *Server) updateMatchIndex(fname string) {
 	m := s.matchMeta(fname, s.demoLookup(), s.loadDemoMap())
 	entry := s.buildSummaryEntry(m)
@@ -205,7 +205,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request, _ map[strin
 	for _, f := range s.listMatchFiles() {
 		metas = append(metas, s.matchMeta(f, lookup, demoMap))
 	}
-	// Most recently processed first; Python's sort is stable, as SliceStable.
+	// Most recently processed first; stable, so ties keep listing order.
 	sort.SliceStable(metas, func(i, j int) bool { return metas[i].ProcessedEpoch > metas[j].ProcessedEpoch })
 	mapSet := map[string]bool{}
 	for _, m := range metas {

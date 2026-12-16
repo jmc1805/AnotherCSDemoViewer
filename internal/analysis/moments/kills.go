@@ -1,8 +1,13 @@
 package moments
 
-import "math"
+import (
+	"math"
 
-// roundPhase matches analysis/moments.py's _round_phase().
+	"github.com/cs2viewer/demoinfocs/internal/matchsummary"
+)
+
+// roundPhase buckets a moment's time into the round: "freeze", "early",
+// "mid", "late", or "postplant" once the bomb is down; "" when unknown.
 func roundPhase(tIntoRound *float64, bombPlanted bool) string {
 	if tIntoRound == nil {
 		return ""
@@ -22,8 +27,7 @@ func roundPhase(tIntoRound *float64, bombPlanted bool) string {
 }
 
 // distance: 3D world distance between attacker and victim, nil when
-// coordinates are absent (never 0 - 0 is a legal distance). Matches
-// analysis/moments.py's _distance().
+// coordinates are absent (never 0 - 0 is a legal distance).
 func distance(k Kill) *float64 {
 	if k.AttackerX == nil || k.AttackerY == nil || k.VictimX == nil || k.VictimY == nil {
 		return nil
@@ -39,8 +43,7 @@ func distance(k Kill) *float64 {
 }
 
 // killCtx is the per-kill context computed once and shared by both
-// perspectives, matching analysis/moments.py's `ctx` dict built inside
-// _kill_moments(). Kept as a struct (not map[string]any) since it never
+// perspectives. Kept as a struct (not map[string]any) since it never
 // itself becomes a moment - only feeds killAttrs()/killDetail(), which do
 // build the map.
 type killCtx struct {
@@ -76,8 +79,7 @@ type avengeInfo struct {
 }
 
 // avengedMap: for each kill index, whether the VICTIM was avenged by a
-// teammate inside the trade window. Matches analysis/moments.py's
-// _avenged_map().
+// teammate inside the trade window.
 func avengedMap(rkills []Kill, sideMap map[string]string) map[int]avengeInfo {
 	out := map[int]avengeInfo{}
 	for i, k := range rkills {
@@ -108,7 +110,7 @@ func avengedMap(rkills []Kill, sideMap map[string]string) map[int]avengeInfo {
 }
 
 // roundCtx: the round-level attributes every moment carries, from the
-// subject's point of view. Matches analysis/moments.py's _round_ctx().
+// subject's point of view.
 func roundCtx(rd *RoundRow, tick *int, team int, side string) map[string]any {
 	if rd == nil {
 		rd = &RoundRow{}
@@ -152,10 +154,10 @@ func roundCtx(rd *RoundRow, tick *int, team int, side string) map[string]any {
 	}
 }
 
-// optStr/optFloat: this package's "" == None / nil-pointer == None
-// convention (see types.go's design note) applied at the one seam where
-// values cross into the Attrs map, so an absent bomb site or reason reads
-// back from JSON as null, exactly like Python's None, rather than "".
+// optStr/optFloat: this package's "" / nil-pointer = "no value" convention
+// (see types.go's package doc) applied at the one seam where values cross
+// into the Attrs map, so an absent bomb site or reason reads back from
+// JSON as null rather than "".
 func optStr(s string) any {
 	if s == "" {
 		return nil
@@ -179,8 +181,8 @@ func optInt(i *int) any {
 
 // killMoments: every kill, as an attacker-perspective row and a
 // victim-perspective row, plus a `trade` row for each kill that avenged a
-// teammate. Matches analysis/moments.py's _kill_moments().
-func killMoments(kills []Kill, roundByNum map[int]*RoundRow, sideMap map[string]string, teamSizes map[int]int, supports []supportLink) []*Moment {
+// teammate.
+func killMoments(kills []Kill, roundByNum map[int]*RoundRow, sideMap map[string]string, rosterOf func(rn int) map[string]string, teamSizes map[int]int, supports []supportLink, format matchsummary.Format) []*Moment {
 	type killKey struct {
 		tick        int
 		killer, vic string
@@ -379,8 +381,8 @@ func killMoments(kills []Kill, roundByNum map[int]*RoundRow, sideMap map[string]
 			}
 		}
 
-		out = append(out, clutchMoments(rn, rkills, rd, sideMap, sizes, rStart, rEnd)...)
-		out = append(out, multikillMoments(rn, rkills, rd, sideMap, rStart, rEnd)...)
+		out = append(out, clutchMoments(rn, rkills, rd, rosterOf(rn), sizes, rStart, rEnd, format)...)
+		out = append(out, multikillMoments(rn, rkills, rd, sideMap, rStart, rEnd, format)...)
 	}
 	return out
 }
@@ -399,8 +401,7 @@ func valOrDefault(v, def int) int {
 	return v
 }
 
-// killRow: one perspective on a kill. Matches analysis/moments.py's
-// _kill_row().
+// killRow: one perspective on a kill.
 func killRow(kind string, ctx killCtx, rd *RoundRow, subject, subjectSide string, subjectTeam int,
 	other, otherSide string, otherTeam int, alive map[int]int, mk int,
 	x, y, z *float64, startTick, endTick *int, extra map[string]any) *Moment {
@@ -480,8 +481,8 @@ func itoaSmall(n int) string {
 	return string(digits)
 }
 
-// killDetail: the prose half of a row. Matches analysis/moments.py's
-// _kill_detail(). The opponent's name is deliberately absent.
+// killDetail: the prose half of a row. The opponent's name is deliberately
+// absent.
 func killDetail(kind string, a map[string]any, other string) string {
 	var bits []string
 	if b, _ := a["opening"].(bool); b {
@@ -533,8 +534,7 @@ func joinComma(ss []string) string {
 	return out
 }
 
-// tradeRow: a trade, as a teamplay moment in its own right. Matches
-// analysis/moments.py's _trade_row().
+// tradeRow: a trade, as a teamplay moment in its own right.
 func tradeRow(ctx killCtx, rd *RoundRow, atk, atkSide string, atkTeam int, vic, vicSide string, vicTeam int,
 	partner string, tradeOf, tick *int, x, y, z *float64, startTick, endTick *int, alive map[int]int) *Moment {
 
@@ -579,16 +579,17 @@ func tradeRow(ctx killCtx, rd *RoundRow, atk, atkSide string, atkTeam int, vic, 
 }
 
 func formatSecs1(v float64) string {
-	// Python's "%.1f" - one decimal, round-half-to-even (already rounded
-	// to 2dp upstream by roundTo, so a plain 1dp re-round here is exact).
+	// One decimal, round-half-to-even (already rounded to 2dp upstream by
+	// roundTo, so a plain 1dp re-round here is exact).
 	r := roundTo(v, 1)
 	return trimFloat1(r)
 }
 
 // liveSet is one kill's aftermath: which players are still alive per
 // fixed team, restricted to the match roster (not just who appears in
-// this round's events) - see analysis/moments.py's _live_sets() doc
-// comment for the clutch-inventing bug this prevents.
+// this round's events): a teammate with no event this round would
+// otherwise be missing, and the last player alive would read as a clutch
+// that never happened.
 type liveSet struct {
 	kill  Kill
 	alive map[int]map[string]bool
@@ -623,9 +624,8 @@ func liveSets(rkills []Kill, sideMap map[string]string) []liveSet {
 
 // clutchMoments: a 1vX, the tick one player became the last alive on
 // their team while the other team still had someone - emitted as an
-// attempt, `won` recording how it ended. Matches analysis/moments.py's
-// _clutch_moments().
-func clutchMoments(rn int, rkills []Kill, rd *RoundRow, sideMap map[string]string, sizes map[int]int, rStart, rEnd *int) []*Moment {
+// attempt, `won` recording how it ended.
+func clutchMoments(rn int, rkills []Kill, rd *RoundRow, sideMap map[string]string, sizes map[int]int, rStart, rEnd *int, format matchsummary.Format) []*Moment {
 	var out []*Moment
 	seen := map[int]bool{}
 	for _, ls := range liveSets(rkills, sideMap) {
@@ -688,7 +688,7 @@ func clutchMoments(rn int, rkills []Kill, rd *RoundRow, sideMap map[string]strin
 				rnCopy := rn
 				out = append(out, &Moment{
 					Kind: "clutch", Round: &rnCopy, Tick: pivot, StartTick: startTick, EndTick: endTick,
-					Player: who, Side: SideAtRound(sideMap[who], &rnCopy), Team: t,
+					Player: who, Side: SideAtRound(format, sideMap[who], &rnCopy), Team: t,
 					Other: "", OtherSide: "", OtherTeam: other,
 					Label:  "1v" + itoaSmall(len(ls.alive[other])) + " clutch",
 					Detail: result + " - last player alive in round " + itoaSmall(rn),
@@ -708,9 +708,8 @@ func sortStrings(s []string) {
 	}
 }
 
-// multikillMoments: 2K/3K/4K/ACE per player per round. Matches
-// analysis/moments.py's _multikill_moments().
-func multikillMoments(rn int, rkills []Kill, rd *RoundRow, sideMap map[string]string, rStart, rEnd *int) []*Moment {
+// multikillMoments: 2K/3K/4K/ACE per player per round.
+func multikillMoments(rn int, rkills []Kill, rd *RoundRow, sideMap map[string]string, rStart, rEnd *int, format matchsummary.Format) []*Moment {
 	byPlayer := map[string][]Kill{}
 	var order []string
 	for _, k := range rkills {
@@ -766,7 +765,7 @@ func multikillMoments(rn int, rkills []Kill, rd *RoundRow, sideMap map[string]st
 		rnCopy := rn
 		out = append(out, &Moment{
 			Kind: "multikill", Round: &rnCopy, Tick: lastTick, StartTick: &s, EndTick: &e,
-			Player: name, Side: SideAtRound(sideMap[name], &rnCopy), Team: team,
+			Player: name, Side: SideAtRound(format, sideMap[name], &rnCopy), Team: team,
 			Other: "", OtherSide: "", OtherTeam: 0,
 			Label:  label,
 			Detail: itoaSmall(len(ks)) + " kills in round " + itoaSmall(rn),

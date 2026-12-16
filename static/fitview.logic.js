@@ -8,8 +8,8 @@
  * Why a measurement and not a `calc(100vh - N)`: N is everything that is not
  * the map, and it is not a constant - the round nav wraps onto a second line
  * in overtime, the hero band hides until the match loads and changes height
- * at each responsive tier. A hardcoded N was the old guard here, and it was
- * wrong in the direction that matters: `max(520px, 100vh - 200px)` left the
+ * at each responsive tier. A hardcoded N is wrong in the direction that
+ * matters: `max(520px, 100vh - 200px)` leaves the
  * playback controls entirely below the fold on a Surface (1368x830).
  */
 (function (root, factory) {

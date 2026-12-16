@@ -1,6 +1,5 @@
-// Package baselines is the Go destination for analysis/baselines.py, per
-// GO_MIGRATION.md's Phase 2: rank-banded population baselines for Tier-1
-// features (see internal/analysis/features).
+// Package baselines keeps rank-banded population baselines for the Tier-1
+// features (see internal/analysis/features) and scores values against them.
 //
 // Every analyzed match contributes its players' feature values to a local
 // store (analysis_data/baselines.json), keyed by feature and rank band. A
@@ -8,12 +7,10 @@
 // against their band. Rank-conditioning is the core defense against
 // flagging legit high-skill players.
 //
-// LOCKING NOTE: analysis/baselines.py serializes every store operation -
-// across ALL BaselineStore instances, including the separate cheater/
-// suspicious pools - behind one module-level threading.Lock(). This
-// package mirrors that with a single package-level sync.Mutex rather than
-// a per-instance one, so a Go port that opens both the clean and cheater
-// stores still serializes exactly the way the Python original does.
+// LOCKING: every store operation, across ALL Store instances (including the
+// separate cheater/suspicious pools), is serialized behind one
+// package-level mutex rather than a per-instance one, so code that opens
+// both the clean and the cheater store can never interleave writes.
 package baselines
 
 import (
@@ -29,7 +26,6 @@ import (
 
 // MinBandSamples: fall back to a wider pool below this many samples.
 // MinSamplesForPct: report no percentile below this many samples.
-// Matches analysis/baselines.py's MIN_BAND_SAMPLES / MIN_SAMPLES_FOR_PCT.
 const (
 	MinBandSamples   = 8
 	MinSamplesForPct = 5
@@ -39,7 +35,7 @@ type premierBucket struct {
 	lo, hi int
 }
 
-// premierBuckets matches analysis/baselines.py's _PREMIER_BUCKETS.
+// premierBuckets are the Premier rating bands, [lo, hi).
 var premierBuckets = []premierBucket{
 	{0, 5000}, {5000, 10000}, {10000, 15000},
 	{15000, 20000}, {20000, 25000}, {25000, 1_000_000_000},
@@ -77,7 +73,7 @@ var premierBandKeys = func() []string {
 type skillTier struct {
 	name string
 	lo   int // inclusive
-	hi   int // exclusive, Python range(lo, hi)
+	hi   int // exclusive
 }
 
 // skillTiers are the Competitive/Wingman bands: a band is a named tier, not
@@ -89,10 +85,8 @@ type skillTier struct {
 // score the best players against weaker ones, the one mistake banding exists
 // to prevent.
 //
-// Diverges from analysis/baselines.py's _SKILL_TIERS, which banded per
-// skill group and only pooled a tier (with Global inside "elite") as a
-// fallback. Samples stored under the old per-group keys ("mm_12") still
-// count: bandMembers folds them into their tier.
+// Samples stored under older per-skill-group keys ("mm_12") still count:
+// bandMembers folds them into their tier.
 var skillTiers = []skillTier{
 	{"silver", 1, 7}, {"gold", 7, 11}, {"mg", 11, 15}, {"eagle", 15, 18}, {"global", 18, 19},
 }
@@ -246,7 +240,7 @@ func tierSiblings(band string) []string {
 
 // modePoolBands returns every stored band sharing band's mode prefix
 // (fallback level 2) - never mixes Premier/Competitive/Wingman samples
-// together. Matches analysis/baselines.py's _mode_pool_bands().
+// together.
 func modePoolBands(band string, allBands []string) []string {
 	for _, prefix := range []string{"mm_", "wingman_", "premier_"} {
 		if hasPrefix(band, prefix) {
@@ -267,28 +261,32 @@ func hasPrefix(s, prefix string) bool {
 }
 
 // sample is one player's recorded value for one feature in one match.
-// Field names ("m","p","v") match the on-disk JSON of
-// analysis/baselines.py's BaselineStore, byte-for-byte - see this
-// package's cache-artifact parity requirement in GO_MIGRATION.md §5.
+// Field names ("m","p","v") are the on-disk JSON keys of baselines.json.
+//
+// N ("n", written only when > 0) is the trial count behind a count feature's
+// rate - kills behind hs_rate, engagements behind first_bullet_hs - which
+// ScoreCount's beta-binomial needs. A sample written before it existed has
+// none and the feature is scored as a plain value until its match is
+// re-analysed.
 type sample struct {
 	M string  `json:"m"`
 	P string  `json:"p"`
 	V float64 `json:"v"`
+	N int     `json:"n,omitempty"`
 }
 
 type storeData struct {
 	Samples map[string]map[string][]sample `json:"samples"`
-	// featOrder and bandOrder are the dict orders Python keeps: file order on
-	// load, new keys appended. They decide the order of the flat and mode
-	// pools (whose float sums are order-sensitive) and of the file itself,
-	// which the Overwatch dashboard reads band by band - Phase 4's --cross
-	// parity run caught a Go rewrite of a Python-written baselines.json
-	// reordering the dashboard's tied baseline rows.
+	// featOrder and bandOrder are the key orders: file order on load, new
+	// keys appended. They decide the order of the flat and mode pools (whose
+	// float sums are order-sensitive) and of the file itself, which the
+	// Overwatch dashboard reads band by band - a rewrite must not reorder
+	// the dashboard's tied baseline rows.
 	featOrder []string
 	bandOrder map[string][]string
 }
 
-// bands returns a feature's bands in dict order.
+// bands returns a feature's bands in stored order.
 func (d *storeData) bands(feature string) []string { return d.bandOrder[feature] }
 
 func (d *storeData) addSample(feature, band string, sm sample) {
@@ -302,36 +300,36 @@ func (d *storeData) addSample(feature, band string, sm sample) {
 	d.Samples[feature][band] = append(d.Samples[feature][band], sm)
 }
 
-// storeMu is the single package-level lock every Store shares, mirroring
-// analysis/baselines.py's module-level _LOCK (see package doc).
+// storeMu is the single package-level lock every Store shares (see package
+// doc).
 var storeMu sync.Mutex
 
 // PlayerRow is one player's per-match contribution: (steamID, band,
-// features). Matches the update_match(match_id, player_rows) tuple shape
-// in analysis/baselines.py, where player_rows is [(steamid, band,
-// {feature: value})].
+// features).
 type PlayerRow struct {
 	SteamID string
 	Band    string
 	Feats   map[string]float64
+	// Trials is the trial count behind each count feature (see sample.N);
+	// a feature absent here is stored without one.
+	Trials map[string]int
 }
 
 // Store is an accumulating population baseline, keyed by rank band then
 // feature. Backed by one JSON file (analysis_data/baselines.json for the
-// clean pool, or a sibling for the cheater/suspicious pools). Matches
-// analysis/baselines.py's BaselineStore.
+// clean pool, or a sibling for the cheater/suspicious pools).
 type Store struct {
 	path string
-	data *storeData // lazily loaded, cached like Python's self._data
+	data *storeData // lazily loaded, then cached
 }
 
-// NewStore matches analysis/baselines.py's BaselineStore(path).
+// NewStore returns the store backed by the JSON file at path (loaded on
+// first use; a missing file is an empty store).
 func NewStore(path string) *Store {
 	return &Store{path: path}
 }
 
-// load is the non-locking half of analysis/baselines.py's _load() - callers
-// must hold storeMu.
+// load reads the file on first use - callers must hold storeMu.
 func (s *Store) load() *storeData {
 	if s.data != nil {
 		return s.data
@@ -360,7 +358,8 @@ func (s *Store) load() *storeData {
 							continue
 						}
 						v, _ := pyval.AsFloat(d.GetOr("v", nil))
-						rows = append(rows, sample{M: pyval.Str(d.GetOr("m", "")), P: pyval.Str(d.GetOr("p", "")), V: v})
+						n, _ := pyval.AsInt(d.GetOr("n", int64(0)))
+						rows = append(rows, sample{M: pyval.Str(d.GetOr("m", "")), P: pyval.Str(d.GetOr("p", "")), V: v, N: int(n)})
 					}
 					data.Samples[feature][band] = rows
 				}
@@ -371,19 +370,23 @@ func (s *Store) load() *storeData {
 	return s.data
 }
 
-// save is the non-locking half of _save() - callers must hold storeMu.
+// save writes the store - callers must hold storeMu.
 func (s *Store) save() error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		return err
 	}
-	// json.dump(self._data, f): dict order, default separators.
+	// Stored key order, json.dump's default separators.
 	samples := pyval.NewDict()
 	for _, feature := range s.data.featOrder {
 		byBand := pyval.NewDict()
 		for _, band := range s.data.bandOrder[feature] {
 			rows := make([]any, 0, len(s.data.Samples[feature][band]))
 			for _, sm := range s.data.Samples[feature][band] {
-				rows = append(rows, pyval.NewDict("m", sm.M, "p", sm.P, "v", sm.V))
+				if sm.N > 0 {
+					rows = append(rows, pyval.NewDict("m", sm.M, "p", sm.P, "v", sm.V, "n", int64(sm.N)))
+				} else {
+					rows = append(rows, pyval.NewDict("m", sm.M, "p", sm.P, "v", sm.V))
+				}
 			}
 			byBand.Set(band, rows)
 		}
@@ -402,27 +405,21 @@ func (s *Store) save() error {
 }
 
 // UpdateMatch is idempotent per match - re-analyzing replaces that match's
-// samples for the features this producer owns. Matches
-// analysis/baselines.py's update_match(). n_kills is never stored (raw
-// signal, not a scored feature), nor is a nil/absent value - callers simply
-// omit a feature from Feats rather than storing a sentinel, which is what
-// Python's "val is None: continue" guards against.
+// samples for the features this producer owns. n_kills is never stored (raw
+// signal, not a scored feature), nor is an absent value - callers simply
+// omit a feature from Feats rather than storing a sentinel.
 //
 // owned is the set of feature keys the caller is responsible for, and the
 // replace is scoped to it. TWO PRODUCERS SHARE baselines.json - Overwatch's
 // Tier-1 features (features.BaselineKeys) and the utility rating's six
 // Quality inputs (utilityrating.QualityFeatures) - both keyed by the SAME
-// match id. Python's update_match() dropped every sample for the match id
-// across ALL features and re-added only the caller's, so whichever analyzer
-// ran second silently erased the other's samples for that match. Measured on
-// this repo's store 2026-09-19: all 174 matches carried Overwatch features
-// and NONE carried utility features, so every utility Quality score in the
-// app was None. Scoping the replace to owned is what keeps the two producers
-// from annihilating each other.
+// match id. Dropping every sample for the match id across ALL features
+// would let whichever analyzer ran second silently erase the other's
+// samples for that match (and leave every utility Quality score empty).
+// Scoping the replace to owned keeps the two producers apart.
 //
-// A nil owned means "every feature in the store", i.e. the pre-fix
-// behaviour. That is correct only for a single-producer store; both real
-// callers pass their key set explicitly.
+// A nil owned means "every feature in the store". That is correct only for
+// a single-producer store; both real callers pass their key set explicitly.
 func (s *Store) UpdateMatch(matchID string, playerRows []PlayerRow, owned []string) error {
 	storeMu.Lock()
 	defer storeMu.Unlock()
@@ -449,9 +446,9 @@ func (s *Store) UpdateMatch(matchID string, playerRows []PlayerRow, owned []stri
 		}
 	}
 	for _, row := range playerRows {
-		// Python walks the feats dict in computation order; a Go map has
-		// none, so new feature keys are added in sorted order - stable, and
-		// only ever visible on a feature the file has never seen.
+		// A Go map has no order, so new feature keys are added in sorted
+		// order - stable, and only ever visible on a feature the file has
+		// never seen.
 		keys := make([]string, 0, len(row.Feats))
 		for key := range row.Feats {
 			keys = append(keys, key)
@@ -461,7 +458,7 @@ func (s *Store) UpdateMatch(matchID string, playerRows []PlayerRow, owned []stri
 			if key == "n_kills" {
 				continue
 			}
-			data.addSample(key, row.Band, sample{M: matchID, P: row.SteamID, V: row.Feats[key]})
+			data.addSample(key, row.Band, sample{M: matchID, P: row.SteamID, V: row.Feats[key], N: row.Trials[key]})
 		}
 	}
 	return s.save()
@@ -518,186 +515,56 @@ func (s *Store) pool(feature, band string, excludeIDs map[string]bool) []sample 
 // ExcludeMatches exists because a player must never be scored against a pool
 // that holds their own sample. Analyze writes a match's samples BEFORE it
 // scores the match, so without it the player being scored is in the pool,
-// and so are the other nine players of the same lobby. Two consequences, both
-// live until 2026-09-26: the best reachable percentile was 100 - 50/n, so the
-// 99th was unreachable in any band under 50 samples; and in a small store a
-// "population" percentile was largely a within-lobby one. Leaving out the
-// whole current match is leave-one-out at the unit the samples were drawn in.
+// and so are the other nine players of the same lobby. The best reachable
+// percentile would be 100 - 50/n (the 99th unreachable in any band under 50
+// samples), and in a small store a "population" percentile would largely be
+// a within-lobby one. Leaving out the whole current match is leave-one-out
+// at the unit the samples were drawn in.
 //
 // ExcludeIDs is every label that keeps a player out of the clean pool
 // (cheater, suspicious, professional), applied at READ time. UpdateMatch
-// filters them only when a match is written, so a label given afterwards
-// used to leave that player's older samples in the pool until each of those
-// matches was re-analysed; only cheaters were ever excluded on read.
+// filters them only when a match is written, so without this a label given
+// afterwards would leave that player's older samples in the pool until each
+// of those matches was re-analysed.
 type Query struct {
 	ExcludeIDs     map[string]bool
 	ExcludeMatches map[string]bool
-	// MinPool is how many samples a pool must hold before the cascade stops
-	// widening (0 means MinBandSamples, the old rule). A scorer that needs n
-	// samples to score at all should ask for n: with the cascade stopping at
-	// 8 while scoring needs 20, a band holding 8-19 samples never widened and
-	// never scored - 117 of 200 player-matches in a 20-match corpus.
-	MinPool int
-}
-
-func (q Query) minPool() int {
-	if q.MinPool > 0 {
-		return q.MinPool
-	}
-	return MinBandSamples
 }
 
 func (q Query) keeps(sm sample) bool {
 	return !q.ExcludeIDs[sm.P] && !q.ExcludeMatches[sm.M]
 }
 
-// poolQ is pool with the exclusions applied BEFORE the fallback cascade, so a
-// band that is thin once the current match is gone widens like any other thin
-// band. (pool filters after choosing the band, which let an exclusion leave a
-// band under MinBandSamples without widening it.) Callers must hold storeMu.
-func (s *Store) poolQ(feature, band string, q Query) []sample {
-	data := s.load()
-	feat := data.Samples[feature]
-	collect := func(bands []string) []sample {
-		var out []sample
-		for _, b := range bands {
-			for _, sm := range feat[b] {
-				if q.keeps(sm) {
-					out = append(out, sm)
-				}
-			}
-		}
-		return out
-	}
-	need := q.minPool()
-	pool := collect(bandMembers(band))
-	if len(pool) < need {
-		if siblings := tierSiblings(band); siblings != nil {
-			pool = collect(siblings)
-		}
-	}
-	if len(pool) < need {
-		if modeBands := modePoolBands(band, data.bands(feature)); modeBands != nil {
-			pool = collect(modeBands)
-		}
-	}
-	if len(pool) < need {
-		pool = collect(data.bands(feature))
-	}
-	return pool
-}
-
-func (s *Store) poolValues(feature, band string, q Query) []float64 {
-	storeMu.Lock()
-	pool := s.poolQ(feature, band, q)
-	storeMu.Unlock()
-	vals := make([]float64, len(pool))
-	for i, sm := range pool {
-		vals[i] = sm.V
-	}
-	return vals
-}
-
-// Scored is one value read against its pool: the display percentile, the
-// empirical p-value, the pool's mean, and the pool size. Pct/P/Mean are nil
-// below MinSamplesForPct.
+// Scored is one value read against its reference (see reference.go): the
+// display percentile, the one-sided p, the expected value at the player's mode
+// and skill, and the pool size. Pct/P/Mean are nil below MinSamplesForPct
+// players.
 type Scored struct {
 	Pct  *float64
 	P    *float64
 	Mean *float64
-	N    int
-	// PMid is the mid-rank p: (#strictly more extreme + half the ties + 0.5)
-	// / (n + 1). Not a valid p on its own (ties can make it too small), but
-	// its z is centred on 0 for a tie-heavy feature, where P puts every value
-	// in the big tie at p ~ 1 - which is what a Stouffer SUM needs.
+	// N is the pool size in PLAYERS - every sample is weighted by 1/(that
+	// player's samples), so players are the unit a p-value resolves in.
+	// NSamples is the raw sample count, for display.
+	N        int
+	NSamples int
+	// PMid is the mid-rank p: (players strictly more extreme + half the ties
+	// + 0.5) / (n + 1), or the model's mid-p. Not a valid p on its own (ties
+	// can make it too small), but its z is centred on 0 for a tie-heavy
+	// feature, where P puts every value in the big tie at p ~ 1 - which is
+	// what a Stouffer SUM needs.
 	PMid *float64
-}
-
-// Score reads value against the pool for (feature, band) under q.
-//
-// P is the one-sided empirical p-value in the suspicious direction,
-// (1 + #{pool samples at least as extreme}) / (n + 1) - the permutation
-// p-value, valid (never smaller than it should be) whenever the value and
-// the pool are exchangeable under the null, which is what leaving the
-// current match out buys. Its floor is 1/(n+1): a pool of n samples cannot
-// say anything rarer than that, and the level (internal/analysis/overwatch)
-// reports when that floor is what stops it.
-//
-// Pct is the old mid-rank percentile (ties count half), kept for display.
-func (s *Store) Score(feature, band string, value float64, direction string, q Query) Scored {
-	vals := s.poolValues(feature, band, q)
-	return scoreAgainst(vals, value, direction)
-}
-
-// ScoreShrunk is Score for a value pulled toward the pool mean by n/(n+priorN)
-// first, so a value resting on a handful of events stops reaching the tail on
-// noise alone. nEvents nil means no shrinkage. Returns the shrunk value
-// alongside the score.
-//
-// The reported P is max(raw p, shrunk p): shrinkage may only ever make a
-// player look LESS suspicious. Taking the shrunk p alone is not valid, and
-// the first real-data run showed it: on a mostly-zero feature
-// (blind_kill_rate, occl_follow) the mean sits above nearly the whole pool,
-// so shrinking a ZERO toward it moved it up into the tail - 11.8% of clean
-// players came out at p <= 0.05. The raw p is valid on its own, and the max
-// of it and anything else is still valid.
-func (s *Store) ScoreShrunk(feature, band string, value float64, nEvents *int, priorN float64, direction string, q Query) (Scored, float64) {
-	vals := s.poolValues(feature, band, q)
-	raw := scoreAgainst(vals, value, direction)
-	if raw.P == nil || nEvents == nil || *nEvents <= 0 {
-		return raw, value
-	}
-	w := float64(*nEvents) / (float64(*nEvents) + priorN)
-	shrunk := w*value + (1-w)*(*raw.Mean)
-	sc := scoreAgainst(vals, shrunk, direction)
-	if *raw.P > *sc.P {
-		sc.P = raw.P
-	}
-	if *raw.PMid > *sc.PMid {
-		sc.PMid = raw.PMid
-	}
-	return sc, shrunk
-}
-
-func scoreAgainst(vals []float64, value float64, direction string) Scored {
-	n := len(vals)
-	out := Scored{N: n}
-	if n < MinSamplesForPct {
-		return out
-	}
-	var below, eq, extreme float64
-	for _, v := range vals {
-		if direction == "high" {
-			if v < value {
-				below++
-			}
-			if v >= value {
-				extreme++
-			}
-		} else {
-			if v > value {
-				below++
-			}
-			if v <= value {
-				extreme++
-			}
-		}
-		if v == value {
-			eq++
-		}
-	}
-	pct := 100.0 * (below + 0.5*eq) / float64(n)
-	p := (1 + extreme) / float64(n+1)
-	pMid := (0.5 + (extreme - eq) + 0.5*eq) / float64(n+1)
-	mean := pymath.Sum(vals) / float64(n)
-	out.Pct, out.P, out.Mean, out.PMid = &pct, &p, &mean, &pMid
-	return out
+	// Floor is the smallest P this column could produce at all: 1/(n+1) for
+	// an empirical-only pool, 0 when a fitted tail or the beta-binomial can
+	// reach past the pool. Model names which method produced P.
+	Floor float64
+	Model string
 }
 
 // Percentile is the percentile of value in the suspicious direction
 // ("high"|"low") against the band's samples (global pool fallback).
 // Returns (nil, n) below MinSamplesForPct. excludeIDs: steam IDs to omit
-// (e.g. confirmed cheaters). Matches analysis/baselines.py's percentile().
+// (e.g. confirmed cheaters).
 func (s *Store) Percentile(feature, band string, value float64, direction string, excludeIDs map[string]bool) (pct *float64, n int) {
 	storeMu.Lock()
 	pool := s.pool(feature, band, excludeIDs)
@@ -727,21 +594,34 @@ func (s *Store) Percentile(feature, band string, value float64, direction string
 	return &p, n
 }
 
-// FeatureStats returns (mean, std, n) for the feature pool - population std
-// (÷n), a deliberate, documented inconsistency with query.py's sample std
-// (÷n-1); see GO_MIGRATION.md §5's preserve-as-inconsistency list. Used for
-// Option 2's composite z-score. Matches analysis/baselines.py's
-// feature_stats(). Returns (nil, nil, n) below MinSamplesForPct.
+// FeatureStats returns (mean, std, n) for the feature pool - deliberately
+// the population std (÷n), unlike the query engine's sample std (÷n-1).
+// Returns (nil, nil, n) below MinSamplesForPct.
 func (s *Store) FeatureStats(feature, band string, excludeIDs map[string]bool) (mean, std *float64, n int) {
+	return s.FeatureStatsFor(feature, band, Query{ExcludeIDs: excludeIDs})
+}
+
+// FeatureStatsFor is FeatureStats with a full Query: labelled players and
+// whole matches (the one being scored) left out of the pool.
+func (s *Store) FeatureStatsFor(feature, band string, q Query) (mean, std *float64, n int) {
 	storeMu.Lock()
-	pool := s.pool(feature, band, excludeIDs)
+	pool := s.pool(feature, band, q.ExcludeIDs)
 	storeMu.Unlock()
+	if len(q.ExcludeMatches) > 0 {
+		kept := pool[:0:0]
+		for _, sm := range pool {
+			if q.keeps(sm) {
+				kept = append(kept, sm)
+			}
+		}
+		pool = kept
+	}
 
 	n = len(pool)
 	if n < MinSamplesForPct {
 		return nil, nil, n
 	}
-	// Python's sum() is compensated since 3.12 - see internal/pymath.
+	// Compensated sums (internal/pymath), so the result is order-stable.
 	vals := make([]float64, n)
 	for i, sm := range pool {
 		vals[i] = sm.V
@@ -755,7 +635,6 @@ func (s *Store) FeatureStats(feature, band string, excludeIDs map[string]bool) (
 // across every match currently in the store, regardless of band, plus the
 // sorted set of contributing match IDs. excludeMatches: e.g. the match
 // currently being scored, so its own value isn't pooled against itself.
-// Matches analysis/baselines.py's player_samples().
 func (s *Store) PlayerSamples(feature, steamID string, excludeMatches map[string]bool) (vals []float64, n int, matches []string) {
 	storeMu.Lock()
 	data := s.load()
@@ -784,7 +663,7 @@ func (s *Store) PlayerSamples(feature, steamID string, excludeMatches map[string
 }
 
 // UniquePlayerCount counts distinct steam IDs stored across all features
-// and bands. Matches analysis/baselines.py's unique_player_count().
+// and bands.
 func (s *Store) UniquePlayerCount() int {
 	storeMu.Lock()
 	defer storeMu.Unlock()
@@ -801,10 +680,7 @@ func (s *Store) UniquePlayerCount() int {
 }
 
 // MatchCount counts distinct match IDs stored across all features and
-// bands - analysis/overwatch.py's analyze() reaches directly into
-// BaselineStore._load()["samples"] for exactly this count (there is no
-// dedicated Python method for it); exposed here as a proper method instead
-// of a second package reaching into Store's internals.
+// bands.
 func (s *Store) MatchCount() int {
 	storeMu.Lock()
 	defer storeMu.Unlock()
@@ -828,32 +704,26 @@ type Corr struct {
 }
 
 // Correlations measures how the given features move together across the
-// population: for each pair, Pearson's r over every (match, player) that has
-// a value for both, pooled across ALL bands - how features covary is a
-// property of the measures themselves and far more stable than their levels,
-// which is what the bands exist to separate. excludeIDs are left out, as in
-// Percentile.
+// population, on the scale the Stouffer sum adds on: each sample's normal
+// score (Ref.normalScores - the normal quantile of its weighted rank after the
+// mode-and-skill location-scale model), joined on (match, player), with each
+// joint sample weighted by 1/(that player's joint samples).
+//
+// Why not Pearson on raw values: a zero-heavy feature (89% of
+// blind_kill_rate is 0) would correlate through its outliers; two features
+// that both rise with skill would read as correlated just because the bands
+// were pooled; and the corpus owner's team, in most matches, would set the
+// correlations.
 //
 // r is shrunk toward 0 by n/(n+shrinkK), and a pair with fewer than minN
 // joint samples reports R = 0: an unmeasured correlation is treated as
-// independence, which is exactly what the scoring assumed before, so thin
-// data degrades to the old behaviour rather than to a noisy guess. The
-// diagonal is always 1. See OVERWATCH_TEAM_INFO_PLAN.md, maths §6.
+// independence. The diagonal is always 1.
 func (s *Store) Correlations(keys []string, excludeIDs map[string]bool, shrinkK float64, minN int) map[[2]string]Corr {
+	q := Query{ExcludeIDs: excludeIDs}
+	vals := make([]map[[2]string]float64, len(keys))
 	storeMu.Lock()
-	data := s.load()
-	type mp struct{ m, p string }
-	vals := make([]map[mp]float64, len(keys))
 	for i, k := range keys {
-		vals[i] = map[mp]float64{}
-		for _, b := range data.bands(k) {
-			for _, sm := range data.Samples[k][b] {
-				if excludeIDs[sm.P] {
-					continue
-				}
-				vals[i][mp{sm.M, sm.P}] = sm.V
-			}
-		}
+		vals[i] = s.buildRef(k, q).normalScores()
 	}
 	storeMu.Unlock()
 
@@ -863,15 +733,25 @@ func (s *Store) Correlations(keys []string, excludeIDs map[string]bool, shrinkK 
 		for j := i + 1; j < len(keys); j++ {
 			b := keys[j]
 			var xs, ys []float64
+			var ids []string
 			for key, x := range vals[i] {
 				if y, ok := vals[j][key]; ok {
 					xs = append(xs, x)
 					ys = append(ys, y)
+					ids = append(ids, key[1])
 				}
 			}
 			c := Corr{N: len(xs)}
 			if len(xs) >= minN {
-				if r, ok := pearson(xs, ys); ok {
+				cnt := map[string]int{}
+				for _, id := range ids {
+					cnt[id]++
+				}
+				ws := make([]float64, len(ids))
+				for k, id := range ids {
+					ws[k] = 1 / float64(cnt[id])
+				}
+				if r, ok := weightedPearson(xs, ys, ws); ok {
 					c.R = r * float64(len(xs)) / (float64(len(xs)) + shrinkK)
 				}
 			}
@@ -882,21 +762,24 @@ func (s *Store) Correlations(keys []string, excludeIDs map[string]bool, shrinkK 
 	return out
 }
 
-func pearson(xs, ys []float64) (float64, bool) {
-	n := float64(len(xs))
-	var mx, my float64
+func weightedPearson(xs, ys, ws []float64) (float64, bool) {
+	var w, mx, my float64
 	for i := range xs {
-		mx += xs[i]
-		my += ys[i]
+		w += ws[i]
+		mx += ws[i] * xs[i]
+		my += ws[i] * ys[i]
 	}
-	mx /= n
-	my /= n
+	if w <= 0 {
+		return 0, false
+	}
+	mx /= w
+	my /= w
 	var sxy, sxx, syy float64
 	for i := range xs {
 		dx, dy := xs[i]-mx, ys[i]-my
-		sxy += dx * dy
-		sxx += dx * dx
-		syy += dy * dy
+		sxy += ws[i] * dx * dy
+		sxx += ws[i] * dx * dx
+		syy += ws[i] * dy * dy
 	}
 	if sxx <= 0 || syy <= 0 {
 		return 0, false

@@ -1,5 +1,4 @@
-// Package paths is the Go destination for paths.py, per GO_MIGRATION.md's
-// Phase 1: the single source of truth for on-disk locations.
+// Package paths is the single source of truth for on-disk locations.
 //
 // Three roots:
 //   - the source tree (a checkout)                    -> Root
@@ -11,67 +10,84 @@
 // folder instead of "<Root>/data", and AssetsDir (written at runtime by the
 // extractor and the manual import) moves under DataDir with it.
 //
-// DESIGN DEPARTURE FROM paths.py, stated explicitly per GO_MIGRATION.md's
-// convention of calling out departures rather than burying them: Python's
-// test suite (test/paths_test.py) exercises "checkout vs. frozen vs.
-// env-override" by re-importing the module under a monkey-patched
-// sys.frozen/sys._MEIPASS and mutated process environment variables - Go
-// has no module-reload equivalent, and mutating real process env vars
-// would make every test in this package unsafe to run in parallel. So the
-// decision logic here is a pure constructor, New(Options), taking
-// Root/Frozen/BundleRoot/Windows/Getenv as explicit inputs instead of
-// reading sys.frozen/__file__/os.environ directly. Every combination
-// test/paths_test.py exercises by reloading is exercised here by
-// constructing a different Options value - same coverage, no shared
-// mutable state.
-//
-// Working out Root/Frozen/BundleRoot for a REAL running cmd/server binary
-// (which has no PyInstaller-style unpacked unpack step) is a Phase 4/7
-// concern, not this file's - see GO_MIGRATION.md §3.7 and Phase 7. New()
-// takes them as inputs so this package's job stays scoped to the decision
-// logic itself, exactly like the other Phase 1 "pure leaf module" ports.
+// New(Options) is a pure function: the root, packaging mode, OS and
+// environment lookup are inputs, never read from the process directly, so
+// every combination (checkout, packaged, env overrides) can be tested side
+// by side without touching real environment variables. The callers
+// (cmd/server, internal/desktop) work out those inputs for the running
+// binary.
 package paths
 
 import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
-// AssetKinds matches paths.py's ASSET_KINDS: the fixed, ordered set of UI
-// asset kinds the extractor/importer/indexer all key on.
+// AssetKinds is the fixed, ordered set of UI asset kinds the
+// extractor/importer/indexer all key on.
 var AssetKinds = []string{
 	"skillgroups", "map_icons", "overheadmaps", "equipment", "deathnotice", "premier",
 }
 
-// Options are New()'s inputs - everything paths.py either reads from the
-// process (sys.frozen, __file__) or the environment, made explicit. See
-// the package doc comment for why.
+// Options are New()'s inputs: everything about the running process and
+// its environment that the paths depend on, made explicit (see the
+// package doc).
 type Options struct {
-	// Root is the source tree - paths.py's ROOT
-	// (os.path.dirname(os.path.abspath(__file__))).
+	// Root is the source tree, or the install directory of a packaged build.
 	Root string
-	// Frozen matches paths.py's FROZEN
-	// (bool(getattr(sys, 'frozen', False))).
+	// Frozen marks a packaged (installed or portable) build, whose payload
+	// is read-only: DataDir and AssetsDir move to writable locations.
 	Frozen bool
-	// BundleRoot matches paths.py's BUNDLE_ROOT (sys._MEIPASS when frozen,
-	// else ROOT). Leave empty to default to Root.
+	// BundleRoot holds the read-only payload (templates, static, bin/).
+	// Leave empty to default to Root.
 	BundleRoot string
-	// Windows selects the Windows-only branches of paths.py's
-	// _default_data_dir and _find_binary (its os.name == 'nt' checks).
+	// Windows selects the Windows branches of defaultDataDir and
+	// findBinary.
 	Windows bool
 	// Getenv resolves an environment variable; defaults to os.Getenv.
 	// Injectable so a test never has to mutate real process environment
 	// variables.
 	Getenv func(string) string
+	// DataDir, when set, replaces the default data directory. It ranks below
+	// CS2VIEWER_DATA_DIR. The desktop shell fills it from a packaged build's
+	// datadir.txt (ReadDataLocation): the portable archives ship "data", and
+	// the Windows installer writes the folder the user picked.
+	DataDir string
+}
+
+// DataLocationFile is the optional one-line file beside a packaged build's
+// executable that names its data directory - see ReadDataLocation.
+const DataLocationFile = "datadir.txt"
+
+// ReadDataLocation reads <root>/datadir.txt: one path, relative to root (the
+// portable archives ship "data") or absolute (the installer writes the folder
+// the user chose). A UTF-8 BOM, surrounding whitespace and quotes are
+// stripped - Inno Setup and Notepad both write a BOM. It returns "" when the
+// file is missing or names nothing, which leaves the default in force.
+func ReadDataLocation(root string) string {
+	b, err := os.ReadFile(filepath.Join(root, DataLocationFile))
+	if err != nil {
+		return ""
+	}
+	s := strings.TrimPrefix(string(b), string(rune(0xFEFF)))
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		s = s[:i]
+	}
+	s = strings.Trim(strings.TrimSpace(s), `"`)
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if !filepath.IsAbs(s) {
+		s = filepath.Join(root, s)
+	}
+	return filepath.Clean(s)
 }
 
 // DefaultOptions is New()'s production wiring for a checkout: Root as
-// given, not frozen, Windows detected from the running binary's own
-// target OS (a Go binary is compiled per-platform, so this is simply
-// runtime.GOOS - there is no cross-platform ambiguity to resolve here the
-// way there was nothing platform-specific to decide in Python at import
-// time either).
+// given, not frozen, Windows from runtime.GOOS, and the real environment.
 func DefaultOptions(root string) Options {
 	return Options{
 		Root:    root,
@@ -91,7 +107,8 @@ type Config struct {
 	DataDir         string
 	ProcessedDir    string
 	DemosDir        string
-	ChunksDir       string // was static/chunks/
+	DemoCacheDir    string // plain copies of zstd-stored demos, for CS2 (internal/demofile)
+	ChunksDir       string // per-match tick chunks served to the viewer
 	OverwatchRawDir string
 	AnalysisDataDir string
 	DemoMapPath     string
@@ -112,10 +129,9 @@ type Config struct {
 	OverwatchBin string
 }
 
-// New computes every path in Config, matching paths.py's module-level
-// assignments exactly (env-var overrides win in both checkout and frozen
-// mode; ASSETS_DIR moves under DataDir only when frozen and not
-// explicitly overridden).
+// New computes every path in Config. CS2VIEWER_DATA_DIR and
+// CS2VIEWER_ASSETS_DIR win in both checkout and frozen mode; AssetsDir
+// moves under DataDir only when frozen and not explicitly overridden.
 func New(o Options) *Config {
 	if o.Getenv == nil {
 		o.Getenv = os.Getenv
@@ -125,6 +141,9 @@ func New(o Options) *Config {
 	}
 
 	dataDir := o.Getenv("CS2VIEWER_DATA_DIR")
+	if dataDir == "" {
+		dataDir = o.DataDir
+	}
 	if dataDir == "" {
 		dataDir = defaultDataDir(o)
 	}
@@ -149,6 +168,7 @@ func New(o Options) *Config {
 		DataDir:         dataDir,
 		ProcessedDir:    filepath.Join(dataDir, "processed_matches"),
 		DemosDir:        filepath.Join(dataDir, "demos"),
+		DemoCacheDir:    filepath.Join(dataDir, "demo_cache"),
 		ChunksDir:       filepath.Join(dataDir, "chunks"),
 		OverwatchRawDir: filepath.Join(dataDir, "overwatch_raw"),
 		AnalysisDataDir: analysisDataDir,
@@ -171,9 +191,8 @@ func New(o Options) *Config {
 	}
 }
 
-// defaultDataDir matches paths.py's _default_data_dir(): "<Root>/data" in a
-// checkout; the per-user data folder when frozen (an installed app's own
-// directory is not writable).
+// defaultDataDir is "<Root>/data" in a checkout, and the per-user data
+// folder when frozen (an installed app's own directory is not writable).
 func defaultDataDir(o Options) string {
 	if !o.Frozen {
 		return filepath.Join(o.Root, "data")
@@ -200,13 +219,11 @@ func userHomeDir() string {
 	return home
 }
 
-// findBinary matches paths.py's _find_binary(): prefer <bundleRoot>/bin,
-// fall back to <bundleRoot>. Platform-appropriate extension first, so a
-// stray cross-built "parser.exe" isn't picked over a native "parser" (a
-// real Windows binary can't run elsewhere). Never returns "" - with
-// nothing built yet, it returns the canonical target path, matching
-// paths.py's documented contract that callers can safely os.path.isfile()
-// the result.
+// findBinary looks in <bundleRoot>/bin, then <bundleRoot>. The
+// platform-appropriate extension comes first, so a stray cross-built
+// "parser.exe" isn't picked over a native "parser" (a Windows binary can't
+// run elsewhere). Never returns "": with nothing built yet it returns the
+// canonical target path, so callers can always stat the result.
 func findBinary(bundleRoot, name string, windows bool) string {
 	var exts []string
 	if windows {
@@ -225,18 +242,16 @@ func findBinary(bundleRoot, name string, windows bool) string {
 	return filepath.Join(bundleRoot, "bin", name)
 }
 
-// AssetsPresent matches paths.py's assets_present(): true when the
-// extracted asset manifest exists (the feature-gate probe every asset
-// lookup is built on).
+// AssetsPresent reports whether the extracted asset manifest exists (the
+// feature-gate probe every asset lookup is built on).
 func (c *Config) AssetsPresent() bool {
 	info, err := os.Stat(c.AssetsManifest)
 	return err == nil && !info.IsDir()
 }
 
-// BinaryMissingHint matches paths.py's binary_missing_hint(): what to tell
-// a user whose Go binary isn't there. A checkout can build it; an
-// installed app has no Go toolchain, so "run build.bat" would be
-// nonsense.
+// BinaryMissingHint is what to tell a user whose parser/overwatch binary
+// isn't there. A checkout can build it; an installed app has no Go
+// toolchain, so "run build.bat" would be no help.
 func (c *Config) BinaryMissingHint() string {
 	if c.Frozen {
 		return "The installation looks incomplete - reinstall CS2 Demo Viewer."
@@ -244,9 +259,9 @@ func (c *Config) BinaryMissingHint() string {
 	return "Run build.bat / build.sh to produce it."
 }
 
-// EnsureDirs matches paths.py's ensure_dirs(): create every writable data
-// dir (idempotent) - called once at startup so a fresh/empty DataDir comes
-// up clean instead of erroring on first write.
+// EnsureDirs creates every writable data dir (idempotent). Called once at
+// startup so a fresh/empty DataDir comes up clean instead of erroring on
+// first write.
 func (c *Config) EnsureDirs() error {
 	for _, d := range []string{
 		c.ProcessedDir, c.DemosDir, c.ChunksDir,

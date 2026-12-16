@@ -13,9 +13,9 @@ Builds the app into bin/:
   desktop     the same app in its own window   (browser fallback off Windows)
   parser      reads a .dem into match data     (run by the server on upload)
   overwatch   the trust analysis's 2nd pass    (run by the server)
-  assetindex  tints + indexes extracted icons  (run by tools/extract_ui_assets.*)
+  assetindex  tints + indexes extracted icons  (run by tools/assets/extract_ui_assets.*)
 
-For a packaged release (dist/, installer) use: go run ./tools/builddesktop
+For a packaged release (dist/, installer) use: go run ./tools/release/builddesktop
 
 Options:
   -h, --help   Show this help and exit.

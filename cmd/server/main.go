@@ -9,10 +9,8 @@
 // CS2VIEWER_HOST / CS2VIEWER_PORT override the address and CS2VIEWER_DATA_DIR
 // the data directory.
 //
-// The default port is 8000 because that is what the Python app's serve.py used
-// (GO_MIGRATION.md): localStorage is keyed by origin, port included, so a
-// browser user's saved preferences live under :8000. The Go server spent the
-// migration on 8001 only so the two could run side by side.
+// The default port stays 8000: localStorage is keyed by origin, port included,
+// so a browser user's saved preferences live under :8000.
 package main
 
 import (
@@ -53,6 +51,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// Store any demo still kept as a plain .dem compressed (background).
+	srv.CompressStoredDemos()
 
 	host := envOr("CS2VIEWER_HOST", "127.0.0.1")
 	port := envOr("CS2VIEWER_PORT", "8000")
@@ -73,9 +73,9 @@ func main() {
 
 	server := &http.Server{
 		Handler: srv,
-		// Risk #11: only the header read is bounded. A body timeout would
-		// cut off a multi-hundred-MB demo upload, and a write timeout a
-		// tick chunk on a slow LAN link - waitress bounds neither.
+		// Only the header read is bounded. A body timeout would cut off a
+		// multi-hundred-MB demo upload, and a write timeout a tick chunk on a
+		// slow LAN link.
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}

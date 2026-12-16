@@ -1,13 +1,18 @@
-# ── Compiled Go binaries (bin/ - docs/data_layout.md) ─────────────────────────
+# ── Compiled Go binaries (bin/) ───────────────────────────────────────────────
 /bin/
-# legacy locations (pre-restructure builds dropped binaries at the repo root)
+# older build locations at the repo root
 /parser
 /overwatch
 /cmd/parser/parser
-parser.exe
-overwatch.exe
+# any Windows build dropped outside bin/ (e.g. a bare `go build` of a tool
+# leaves its .exe at the root); nothing tracked is an .exe
+*.exe
+# go test -c / -coverprofile / -cpuprofile leftovers
+*.test
+*.out
+*.prof
 
-# ── Python (developer tools only: smoke_pages, fonts_test, linuxtest) ─────────
+# ── Python (developer tools only, e.g. tools/assets/*.py) ─────────────────────
 __pycache__/
 *.py[cod]
 *$py.class
@@ -21,10 +26,13 @@ instance/
 .webassets-cache
 .claude/
 
-# ── All generated/runtime data lives under data/ (docs/data_layout.md) ────────
+# ── All generated/runtime data lives under data/ ──────────────────────────────
 # = the default CS2VIEWER_DATA_DIR: demos, processed_matches, chunks,
 # overwatch_raw, analysis_data, demo_map.json. One line covers all of it.
 /data/
+# The CS2CD validation/training corpus: raw download + a
+# CS2VIEWER_DATA_DIR-shaped import. Several GB, never committed.
+/data_cs2cd/
 *.dem
 
 # ── Valve-derived assets - source locally yourself, never commit/redistribute ─
@@ -32,8 +40,8 @@ instance/
 # "Supported Maps"); deliberately not shipped in the repo for copyright reasons.
 static/map/
 # CS2 UI image assets (skill-group / map / overhead / equipment icons) extracted
-# from csgo/pak_01_dir.vpk by tools/extract_ui_assets.* - Valve content, sourced
-# locally; presence gates the icon features (docs/ui_feature_expansion_plan.md §1).
+# from csgo/pak_01_dir.vpk by tools/assets/extract_ui_assets.* - Valve content, sourced
+# locally; presence gates the icon features.
 static/assets/
 
 # ── tools/ node helpers (extract_map_calibration.mjs) ─────────────────────────
@@ -41,7 +49,7 @@ tools/node_modules/
 tools/work/
 tools/package-lock.json
 
-# ── Desktop build output (tools/builddesktop) ─────────────────────────────────
+# ── Desktop build output (tools/release/builddesktop) ─────────────────────────
 /build/
 /dist/
 
@@ -49,7 +57,7 @@ tools/package-lock.json
 test_out.json
 test_chunks/
 
-# ── HLTV rating notebook (notebooks/) ──────────────────────────────────────────
+# ── HLTV rating notebook ──────────────────────────────────────────────────────
 # Downloaded pro demos + their parsed JSON + scraped label tables - kept out of
 # data/ so they never show up in the live app's match list.
 notebooks/hltv_data/
@@ -63,5 +71,9 @@ Thumbs.db
 *.swp
 *~
 
-# Screenshots written by tools/smoke_pages.py --shot-dir
+# Crash log Source2Viewer-CLI writes into the working directory when it hits
+# a file it cannot decode (tools/assets/extract_ui_assets.*, map zone extraction)
+exceptions.txt
+
+# Screenshots written by the page smoke test (--shot-dir)
 shots/

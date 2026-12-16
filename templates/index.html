@@ -60,9 +60,9 @@
         #hero-rank { display: flex; align-items: center; gap: 8px; --rank-badge-h: 26px; }
         #hero-rank .hero-rank-cap { font-size: 9px; letter-spacing: 2px; text-transform: uppercase; color: var(--dim); }
 
-        /* The page's name, at the head of the live readout. It used to be an
-           <h1> above the canvas, which cost the map a 32px row on a page that
-           has to fit the window. */
+        /* The page's name, at the head of the live readout - not an <h1>
+           above the canvas, which would cost the map a 32px row on a page
+           that has to fit the window. */
         .hero-page {
             font-size: 11px; font-weight: 800; letter-spacing: 3px;
             text-transform: uppercase; color: var(--text); white-space: nowrap;
@@ -99,11 +99,12 @@
                map + sidebar pair centered instead of leaving a gap on the right */
             justify-content: center;
             width: 100%;
-            max-width: 1500px;
+            max-width: 1700px;
         }
 
         /* Fluid map: shrinks with the viewport (half-screen windows) but never
-           exceeds 756px or the height the window has left once the hero band,
+           exceeds 1024px (the canvas's backing size - past it the map only
+           blurs) or the height the window has left once the hero band,
            the round nav and the playback controls are on screen.
            The canvas renders at 1024x1024 internally; CSS only scales it. */
         .map-col {
@@ -118,12 +119,12 @@
                ~900px it demanded more width than the row actually had and the
                right-hand team panel was pushed off the page. */
             min-width: min(50vw, 430px, 100%);
-            /* Height guard: --fit-col is MEASURED by static/fitview.js so the
+            /* Height guard: --fit-col is measured by static/fitview.js so the
                whole page - controls included - fits the window. The calc() is
-               only the no-JS fallback; it used to be the guard itself, and its
-               hardcoded 200px left the playback controls entirely below the
-               fold on a Surface (1368x830) and 177px short even at 1920x1000. */
-            max-width: min(756px, var(--fit-col, max(520px, calc(100vh - 200px))));
+               only the no-JS fallback: as the guard itself, its hardcoded 200px
+               leaves the playback controls entirely below the fold on a
+               Surface (1368x830) and 177px short even at 1920x1000. */
+            max-width: min(1024px, var(--fit-col, max(520px, calc(100vh - 200px))));
         }
         #map-wrap {
             position: relative;
@@ -153,29 +154,34 @@
             text-transform: uppercase;
         }
 
-        /* Team panels - one team fixed on each side of the map (§2). Content-
+        /* Team panels - one team fixed on each side of the map. Content-
            height (not stretched to the map): only as tall as the roster needs. */
         .team-panel {
             display: flex;
             flex-direction: column;
             gap: 10px;
-            /* One FIXED width (not a min/max range) so the box never resizes as
-               loadouts change during playback. Sized to fit the full loadout
-               (primary + pistol + armor + 4 nades + carry) with breathing room. */
-            width: 320px;
-            min-width: 320px;
-            max-width: 320px;
+            /* One width per window size (never per content), so the box never
+               resizes as loadouts change during playback. Compact cards:
+               210-240px, sized to the smallest loadout row below. */
+            width: clamp(210px, 14vw, 240px);
+            min-width: clamp(210px, 14vw, 240px);
+            max-width: clamp(210px, 14vw, 240px);
             align-self: flex-start;   /* don't stretch to the map's height */
             flex-shrink: 0;
         }
-        /* Compact panel: sized to the roster + a little breathing room (§2). */
-        .team-panel .panel { padding-bottom: 10px; }
+        /* Compact panel: sized to the roster + a little breathing room. */
+        .team-panel .panel { padding: 10px 10px 6px; }
+        /* Rosters hidden (⇔ Rosters / H): the map row is just the map. */
+        .main-layout.rosters-hidden .team-panel { display: none; }
+        /* --k: the roster's size unit. The cards are compact and the panel
+           is not stretched to the map's height, so it is a constant. */
+        .team-panel { --k: 0.85px; }
 
         /* Display/Draw as a popover off the control bar, not stacked under
            Team 2's roster - decoupled from the team-panel column entirely,
            so neither the roster nor these options ever has to compete with
-           the other for the map's --fit-h height budget (the thing that
-           used to force an internal scroll to reach whichever one lost). */
+           the other for the map's --fit-h height budget (stacked, one of
+           them would need an internal scroll). */
         .dd-toggle-wrap { position: relative; }
         .dd-popover {
             position: absolute; bottom: calc(100% + 8px); left: 0;
@@ -210,7 +216,7 @@
             border-left: 2px solid var(--accent); border-right: 2px solid var(--accent);
         }
         .tl-clip-mark { position: absolute; top: 0; bottom: 0; width: 2px; transform: translateX(-50%); background: var(--accent); }
-        .my-clips { width: 100%; max-width: 1500px; padding: 0 16px 24px; box-sizing: border-box; margin: 0 auto; }
+        .my-clips { width: 100%; max-width: 1700px; padding: 0 16px 24px; box-sizing: border-box; margin: 0 auto; }
         .my-clips-title {
             font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: var(--dim);
             margin-bottom: 8px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap;
@@ -241,30 +247,42 @@
             margin-bottom: 10px;
         }
 
-        /* Player rows - three stacked rows: (1) name, (2) K/D/A + health bar +
-           money, (3) full-width loadout. */
+        /* Player cards (compact): (1) the name over the health bar
+           - the bar IS the line's background, so health costs no width - with
+           the HP number at its end; (2) K/D/A and money; (3) the loadout. A
+           dead player's card drops the loadout and the bar. */
         .player-row {
             display: flex;
             flex-direction: column;
-            padding: 10px 2px;
+            padding: 6px 1px 7px;
             border-bottom: 1px solid var(--border);
-            font-size: 15px;
+            font-size: 13px;
             font-weight: 500;
-            gap: 6px;
+            gap: 4px;
         }
         .player-row:last-child { border-bottom: none; }
         .player-line1 {
+            position: relative;
             display: flex;
             align-items: center;
-            gap: 7px;
+            gap: 6px;
+            height: 22px;
+            padding: 0 6px;
+            border-radius: var(--radius-sm);
+            overflow: hidden;
+            background: color-mix(in srgb, var(--border) 70%, transparent);
         }
-        /* Row 2: stats + health + money. */
+        .player-line1 > :not(.hp-bar-wrap) { position: relative; z-index: 1; }
+        .player-row.dead .player-line1 { background: transparent; }
+        .player-row.dead .player-equip { display: none; }
+        /* Row 2: stats + money. */
         .player-line2 {
             display: flex;
             align-items: center;
-            gap: 8px;
+            gap: 6px;
+            padding: 0 1px 0 6px;
         }
-        .player-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+        .player-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
         .player-name {
             flex: 1;
             min-width: 0;
@@ -273,23 +291,24 @@
             white-space: nowrap;
             line-height: 1.2;
             font-weight: 700;
-            font-size: 16px;
+            font-size: 13px;
+            text-shadow: 0 1px 2px rgba(0,0,0,.6);
         }
         .player-kda {
             font-family: var(--font-mono);
-            font-size: 13px;
+            font-size: 11px;
             white-space: nowrap;
             flex-shrink: 0;
         }
         .kda-k  { color: #7ab8ff; }
         .kda-d  { color: #ff7070; }
         .kda-a  { color: #88bb88; }
-        .kda-sep { color: #334; margin: 0 1px; }
-        .player-equip { justify-content: flex-start; padding-left: 13px; }
+        .kda-sep { color: #445; margin: 0 1px; }
+        .player-equip { justify-content: flex-start; padding-left: 4px; }
         .equip-tags {
             display: flex;
             flex-wrap: nowrap;
-            gap: 3px;
+            gap: 2px;
             align-items: center;
         }
         /* Dead players' loadout is noise; their money still matters next round */
@@ -305,7 +324,7 @@
             font-size: 11px;
             white-space: nowrap;
             flex-shrink: 0;
-            min-width: 52px;
+            min-width: 48px;
             text-align: right;
         }
         .player-money.money-full  { color: #66cc77; }
@@ -319,25 +338,19 @@
             text-transform: none;
             color: #66cc77;
         }
-        .player-hp { font-family: var(--font-mono); font-size: 13px; color: var(--text-dim); width: 30px; text-align: right; flex-shrink: 0; }
-        .player-hp.dead { color: #ff4455; text-decoration: line-through; }
-        /* FIXED width, not `flex: 1 1 auto`. The bar used to absorb whatever
-           row 2 had left over, and the only variable-width thing on that row is
-           the money - so a player going from $16,350 to $0 silently made their
-           health bar wider, and 100 HP was a different length on every row and
-           every round. A health bar whose length encodes two things encodes
-           neither. It is a share of the panel now (a percentage resolves
-           against the row, which does not move), so 100 HP is one length for
-           everyone and the money column right-aligns beside it. */
-        .hp-bar-wrap { flex: 0 0 auto; width: 42%; min-width: 40px; max-width: 240px; height: 7px; background: var(--border); border-radius: var(--radius-pill); overflow: hidden; position: relative; }
-        .hp-bar { height: 100%; border-radius: var(--radius-pill); position: relative; z-index: 1; }
+        .player-hp { font-family: var(--font-mono); font-size: 12px; color: var(--text); min-width: 22px; text-align: right; flex-shrink: 0; }
+        .player-hp.dead { color: #ff4455; }
+        /* The health bar is line 1's background (see .player-row). It spans the
+           whole line, so 100 HP is the same length on every card. */
+        .hp-bar-wrap { position: absolute; inset: 0; z-index: 0; overflow: hidden; }
+        .hp-bar { height: 100%; position: relative; z-index: 1; opacity: .34; }
         /* Damage flash (static/viewer.js updateSidebar). The ghost is planted at
            the health the player HAD and shrinks down onto the health they now
            have; the mark is a hairline at the landing point. Both fade out, so
            a hit is visible for a moment mid-playback instead of the bar simply
            being shorter than it was the last time you happened to look. */
         .hp-bar-ghost { position: absolute; inset: 0 auto 0 0; height: 100%; width: 0;
-                        background: #ff4455; opacity: 0; border-radius: var(--radius-pill); z-index: 0; }
+                        background: #ff4455; opacity: 0; z-index: 0; }
         .hp-mark { position: absolute; top: -1px; bottom: -1px; width: 2px; margin-left: -1px;
                    background: #fff; opacity: 0; z-index: 2; pointer-events: none; }
 
@@ -356,8 +369,8 @@
             box-sizing: border-box;
             overflow: hidden;          /* clip rather than widen the slot */
             font-family: var(--font-ui);
-            font-size: 11px;
-            padding: 3px 4px;
+            font-size: calc(11 * var(--k));
+            padding: 2px 2px;
             border-radius: var(--radius-sm);
             background: rgba(255,255,255,0.07);
             color: var(--text-dim);
@@ -378,14 +391,21 @@
         /* Fixed slot widths so every row is identical - the box never resizes as
            loadouts change. Wide gun icons scale down to fit (max-width:100% +
            object-fit:contain below). */
-        .equip-tag.slot-primary { width: 46px; }
-        .equip-tag.slot-pistol  { width: 36px; }
-        .equip-tag.slot-armor   { width: 34px; }
-        .equip-tag.slot-nade    { width: 24px; }
-        .equip-tag.slot-carry   { width: 30px; }
+        .equip-tag.slot-primary { width: 32px; }
+        .equip-tag.slot-pistol  { width: 25px; }
+        .equip-tag.slot-armor   { width: 19px; }
+        .equip-tag.slot-nade    { width: 16px; }
+        .equip-tag.slot-carry   { width: 21px; }
         /* Gap between the gun/armor group and the utility group */
-        .equip-tag.nade-first   { margin-left: 8px; }
+        .equip-tag.nade-first   { margin-left: 5px; }
         .equip-tag.slot-empty   { background: transparent; box-shadow: none; color: rgba(255,255,255,0.12); }
+        /* An empty slot is a faint dot, not its text tag: "SMK" / "MOL" in a 16px
+           compact slot read as garbled stubs. The slot keeps its width (rows
+           stay identical) and its title. */
+        .equip-tag.slot-empty { font-size: 0; }
+        .equip-tag.slot-empty::after {
+            content: ''; width: 4px; height: 4px; border-radius: 50%; background: rgba(255,255,255,0.14);
+        }
         /* The weapon held at the current tick: a bright white outline around the
            box so it's obvious what the player is currently holding. */
         .equip-tag.active {
@@ -397,48 +417,48 @@
 
         /* Kill feed is now rendered on-canvas (top-right) by static/killfeed.js. */
 
-        /* Equipment icons in the loadout slots (§1 assets); text tag is fallback.
+        /* Equipment icons in the loadout slots; text tag is fallback.
            max-width:100% + object-fit:contain so wide gun silhouettes scale down
            to their fixed slot without changing the slot's (and the box's) width. */
-        .equip-tag .equip-ico { height: 22px; width: auto; max-width: 100%; object-fit: contain; display: block; }
+        .equip-tag .equip-ico { height: 16px; width: auto; max-width: 100%; object-fit: contain; display: block; }
 
         /* Controls */
         #controls-wrap {
             width: 100%;
-            max-width: 1500px;
-            margin-top: 12px;
+            max-width: 1700px;
+            margin-top: 8px;
             /* Counted by fitview.js - every px here is a px of map. */
-            margin-bottom: 12px;
+            margin-bottom: 10px;
             padding: 0 16px;
         }
 
-        /* ── Round tabs: one row, aligned to the timeline band ──────────────
-           Each round's tab sits directly on top of its block in the band below
-           and is exactly as wide (viewer.js roundSpanPct - the one function
-           both use), so the two read as one control: the tab says how the
-           round ended and jumps there, the block beneath shows what happened
-           in it. It replaced a separate wrapping grid of 44px buttons that
-           took one or two rows and repeated what the band now shows.
-
-           Icon-forward: the win-condition icon is the most informative part;
-           the number and the redundant, colourblind-safe side letter follow.
-           A narrow tab (a short round, overtime, a small window) sheds those
-           two via container queries below; the icon always stays. The winner's colour is the tab's top
-           bar. */
+        /* ── Round strip: every round as one chip ─────────────────────────────
+           The band below shows ONE round, so the rounds are picked here: equal
+           chips (tabs as wide as each round's block on a whole-match band
+           would make a short round a 16px sliver). The
+           winner's colour is the chip's top bar; the win-condition icon, the
+           number and the side letter follow, shedding the letter and then the
+           number when a chip is narrow (container queries). A dashed divider
+           marks each side swap. Scrolls sideways if the match has more rounds
+           than fit. Indented by the band's lane gutter so chips and band line
+           up. */
         #round-btn-scroll {
-            position: relative; height: 30px; margin-bottom: 2px;
+            display: flex; gap: 3px; align-items: stretch;
+            height: 26px; margin: 0 0 5px 52px;
+            overflow-x: auto; overflow-y: hidden;
+            scrollbar-width: thin; scrollbar-color: var(--border-hi) transparent;
         }
         .round-btn {
             --wc: transparent;
-            position: absolute; top: 0; bottom: 0;
+            position: relative; flex: 1 0 30px;
             container-type: inline-size;
             display: flex; align-items: center; justify-content: center; gap: 3px;
-            padding: 3px 1px 0; overflow: hidden;
+            padding: 3px 2px 0; overflow: hidden;
             background: var(--panel);
-            border: 1px solid var(--border-soft); border-bottom: none;
-            border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+            border: 1px solid var(--border-soft);
+            border-radius: var(--radius-sm);
             cursor: pointer; transition: background 0.12s, border-color 0.12s;
-            font-family: var(--font-ui); line-height: 1;
+            font-family: var(--font-ui); line-height: 1; letter-spacing: 0; text-transform: none;
         }
         .round-btn::before {
             content: ''; position: absolute; top: 0; left: 0; right: 0; height: 3px;
@@ -447,34 +467,23 @@
         .round-btn:hover { background: var(--elev); border-color: var(--accent); }
         .round-btn.active-round {
             border-color: var(--accent);
-            background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+            background: color-mix(in srgb, var(--accent) 18%, var(--panel));
+            box-shadow: inset 0 -2px 0 var(--accent);
         }
-        .round-btn .rnum  { font-size: 10px; color: var(--text-dim); font-weight: 700; }
+        .round-btn .rnum  { font-size: 11px; color: var(--text-dim); font-weight: 700; }
         .round-btn.active-round .rnum { color: var(--text); }
         .round-btn .rside { font-size: 8px; font-weight: 700; letter-spacing: .5px; }
         .round-btn .rside.ct { color: var(--ct); }
         .round-btn .rside.t  { color: var(--t); }
-        /* The icon is never hidden: below its 16px it shrinks to the tab's
-           content width (cqw = the tab, its own query container). */
-        .round-btn .rreason { font-size: min(15px, 100cqw); line-height: 1; display: flex; flex-shrink: 0; }
+        .round-btn .rreason { font-size: min(14px, 100cqw); line-height: 1; display: flex; flex-shrink: 0; }
         .round-btn .rreason-ico {
-            width: min(16px, 100cqw); height: min(16px, 100cqw);
+            width: min(14px, 100cqw); height: min(14px, 100cqw);
             object-fit: contain; opacity: .95;
         }
-        /* Narrow tabs shed detail in order of redundancy: the side letter
-           first (the top bar and the block's tint say it too), then the
-           number. The win-condition icon always stays - it is the one thing
-           the block below does not say. The tab's title always names the
-           round, winner and how it ended. */
-        /* Measured: icon 16 + two-digit number 16 + gap = 35px of content;
-           the side letter needs 9 more. */
         @container (width < 44px) { .round-btn .rside { display: none; } }
-        @container (width < 35px) { .round-btn:has(.rreason) .rnum { display: none; } }
-        @container (max-width: 20px) { .round-btn .rnum { font-size: 8px; letter-spacing: -.5px; } }
-        /* The side swap, continuing the band's dashed divider up through the
-           tab row. */
+        @container (width < 33px) { .round-btn:has(.rreason) .rnum { display: none; } }
         .round-divider {
-            position: absolute; top: 0; bottom: -2px; width: 2px; transform: translateX(-50%);
+            flex: 0 0 2px; align-self: stretch;
             background: repeating-linear-gradient(to bottom, var(--text-dim) 0 3px, transparent 3px 6px);
         }
 
@@ -497,11 +506,46 @@
            percentage and centred, so one at the very end lands half a pixel
            past the edge - once enough to widen the whole DOCUMENT and put a
            horizontal scrollbar under every replayer page below ~1500px. */
-        #timeline-wrap { position: relative; margin-bottom: 14px; height: 40px; }
+        /* The band shows ONE round: its kills, utility and bomb
+           events get room to be told apart. Three labelled lanes - the gutter
+           on the left names them: bomb (top 13px), kills (middle 18px),
+           utility (bottom 15px). */
+        .tl-row { display: flex; gap: 8px; align-items: stretch; margin-bottom: 7px; }
+        .tl-lanes {
+            flex: 0 0 44px; display: flex; flex-direction: column; height: 46px;
+            font-family: var(--font-ui); font-size: 9px; letter-spacing: 1px;
+            text-transform: uppercase; color: var(--dim); text-align: right;
+        }
+        .tl-lanes span:nth-child(1) { height: 13px; line-height: 13px; }
+        .tl-lanes span:nth-child(2) { height: 18px; line-height: 18px; color: var(--text-dim); }
+        .tl-lanes span:nth-child(3) { height: 15px; line-height: 15px; }
+        #timeline-wrap { position: relative; flex: 1 1 auto; min-width: 0; height: 46px; }
         #timeline-track {
             position: absolute; inset: 0; z-index: 0;
-            background: var(--surface); border: 1px solid var(--border-soft);
+            background:
+                linear-gradient(to bottom, transparent 12.5px, var(--border) 12.5px 13.5px, transparent 13.5px 30.5px,
+                                var(--border) 30.5px 31.5px, transparent 31.5px),
+                var(--surface);
+            border: 1px solid var(--border-soft);
             border-radius: var(--radius-sm);
+        }
+        /* Inside the round: freeze time and post-round time hatched, the bomb's
+           remaining fuse shaded on the bomb lane, 15 s gridlines with their
+           round time. */
+        .tl-freeze, .tl-post {
+            position: absolute; top: 0; bottom: 0;
+            background: repeating-linear-gradient(135deg, rgba(255,255,255,.05) 0 4px, transparent 4px 8px);
+        }
+        .tl-post { background-color: rgba(0,0,0,.18); }
+        .tl-fuse {
+            position: absolute; top: 2px; height: 9px; border-radius: var(--radius-xs);
+            background: color-mix(in srgb, var(--t) 26%, transparent);
+            border-left: 1px solid var(--t);
+        }
+        .tl-grid { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(255,255,255,.07); }
+        .tl-grid span {
+            position: absolute; top: 1px; left: 3px; font-family: var(--font-mono);
+            font-size: 9px; line-height: 10px; color: var(--dim); white-space: nowrap;
         }
         #timeline-segments, #timeline-events, #timeline-hl {
             position: absolute; inset: 0; pointer-events: none; overflow: hidden;
@@ -540,15 +584,15 @@
             position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; z-index: 4;
             -webkit-appearance: none; appearance: none; background: transparent; outline: none; cursor: pointer;
         }
-        #timeline::-webkit-slider-runnable-track { height: 40px; background: transparent; }
+        #timeline::-webkit-slider-runnable-track { height: 46px; background: transparent; }
         #timeline::-webkit-slider-thumb {
-            -webkit-appearance: none; width: 4px; height: 40px; border-radius: var(--radius-xs);
+            -webkit-appearance: none; width: 4px; height: 46px; border-radius: var(--radius-xs);
             background: var(--accent); border: none; cursor: ew-resize;
             box-shadow: 0 0 0 1px var(--bg), 0 0 8px var(--accent);
         }
-        #timeline::-moz-range-track { height: 40px; background: transparent; }
+        #timeline::-moz-range-track { height: 46px; background: transparent; }
         #timeline::-moz-range-thumb {
-            width: 4px; height: 40px; border-radius: var(--radius-xs); background: var(--accent);
+            width: 4px; height: 46px; border-radius: var(--radius-xs); background: var(--accent);
             border: none; cursor: ew-resize; box-shadow: 0 0 0 1px var(--bg), 0 0 8px var(--accent);
         }
         #timeline:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--text), 0 0 8px var(--accent); }
@@ -569,12 +613,20 @@
         .tl-ev.ct, .tl-sides .ct { --c: var(--ct); }
         .tl-ev.t,  .tl-sides .t  { --c: var(--t); }
         .g-kill    { width: 2px; height: 14px; background: var(--c); }
-        .tl-ev.g-kill { top: 13px; }
+        .tl-ev.g-kill { top: 16px; height: 13px; }
+        .tl-ev.g-kill::before {
+            content: ''; position: absolute; left: 50%; top: -3px; width: 8px; height: 8px;
+            transform: translateX(-50%); background: var(--c);
+            clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%);
+        }
+        .tl-ev.g-kill.hs::before { background: #fff; }
         .g-flash   { width: 5px; height: 5px; border-radius: 50%; background: var(--c); }
         .g-smoke   { width: 5px; height: 5px; background: var(--c); }
         .g-he      { width: 6px; height: 6px; background: var(--c); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
         .g-molotov { width: 6px; height: 6px; background: var(--c); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
-        .tl-ev.g-flash, .tl-ev.g-smoke, .tl-ev.g-he, .tl-ev.g-molotov { top: 30px; }
+        .g-flash, .g-smoke { width: 6px; height: 6px; }
+        .g-he, .g-molotov { width: 7px; height: 7px; }
+        .tl-ev.g-flash, .tl-ev.g-smoke, .tl-ev.g-he, .tl-ev.g-molotov { top: 35px; }
         .g-bomb-plant    { width: 10px; height: 10px; background: var(--c); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
         /* A defuse is the plant's diamond, hollow - the same place, undone. */
         .g-bomb-defuse   { width: 7px; height: 7px; border: 2px solid var(--c); box-sizing: border-box; }
@@ -596,12 +648,14 @@
 
         /* Layer toggles under the bar. */
         .tl-layers {
-            display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
-            margin: -4px 0 10px; font-family: var(--font-ui); font-size: 11px;
+            display: flex; flex-wrap: wrap; align-items: center; gap: 4px 5px;
+            font-family: var(--font-ui); font-size: 11px;
         }
+        /* The chip names go on narrower windows; glyph + count + tooltip stay. */
+        @media (max-width: 1500px) { .tl-layer .tl-lbl { display: none; } }
         .tl-layers:empty { display: none; }
         .tl-layer {
-            display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px;
+            display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px;
             background: none; border: 1px solid var(--border); border-radius: var(--radius-sm);
             color: var(--dim); font: inherit; cursor: pointer;
             /* A legend, not a transport control: the page's global button rule
@@ -626,7 +680,7 @@
         .player-row.locked { outline: 1px solid rgba(255,211,92,0.7); outline-offset: -1px; }
         .player-row.hidden-player { opacity: 0.4; }
         .player-row { cursor: pointer; }
-        .player-vis { margin-left: 6px; font-size: 11px; cursor: pointer; opacity: 0.7; user-select: none; }
+        .player-vis { margin-left: 2px; font-size: 10px; cursor: pointer; opacity: 0.7; user-select: none; }
         .player-vis:hover { opacity: 1; }
 
         /* Display + Draw control boxes, stacked under the Team 2 panel. */
@@ -650,7 +704,33 @@
         .layer-btn:hover { border-color: var(--accent); color: var(--text); }
         .layer-btn.active { background: var(--accent); border-color: var(--accent); color: var(--bg); }
 
-        .controls-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        /* One compact row: transport, speed, round clock, the
+           band's layer chips, then CS2 / Clip / Display / Rosters on the right. */
+        .controls-row { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; }
+        .controls-row button.tp-btn, .controls-row .speed-btn {
+            padding: 5px 9px; font-size: 11px; letter-spacing: 1px; min-height: 28px; line-height: 1;
+        }
+        .tp-group { display: inline-flex; }
+        .tp-group > button { border-radius: 0; }
+        .tp-group > button + button { margin-left: -1px; }
+        .tp-group > button:first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
+        .tp-group > button:last-child  { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+        .controls-row .tp-play { min-width: 44px; font-size: 13px; }
+        .round-clock {
+            font-family: var(--font-mono); font-size: 12px; color: var(--text);
+            white-space: nowrap; padding: 0 2px; min-width: 104px;
+        }
+        .tp-right { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+        /* Popovers off the right-hand buttons open leftwards, onto the page. */
+        .tp-right .dd-popover { left: auto; right: 0; }
+        .controls-row #btnRosters.active { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+        /* Below 1500px the right-hand buttons go icon-only (their titles name
+           them) and the CT/T key goes, so the row stays one line at 1366px -
+           a second line is ~38px of map. */
+        @media (max-width: 1500px) {
+            .tp-right .tp-lbl, .controls-row .tl-sides { display: none; }
+            .tp-right > .tp-btn, .tp-right .dd-toggle-wrap > .tp-btn { min-width: 34px; }
+        }
 
         button {
             background: var(--panel); border: 1px solid var(--border); color: var(--text);
@@ -660,80 +740,24 @@
         }
         button:hover { background: var(--border); border-color: var(--accent); color: white; }
         button.active { background: var(--accent); border-color: var(--accent); color: var(--bg); }
-        .speed-btn { padding: 7px 11px; font-size: 12px; }
-
+        /* The TICK / FRAME readout lives in the Display popover now - a
+           debugging aid, not something playback needs on screen. */
         #tick-info {
-            margin-left: auto; font-family: var(--font-mono);
-            font-size: 12px; color: var(--text-dim); display: flex; gap: 18px;
+            font-family: var(--font-mono);
+            font-size: 10px; color: var(--text-dim); display: flex; gap: 12px; opacity: .8;
         }
         #tick-info span { color: var(--text); }
 
         .legend {
-            display: flex; gap: 14px; font-size: 11px; color: var(--text-dim);
-            align-items: center; margin-top: 8px; flex-wrap: wrap;
+            display: flex; gap: 6px 12px; font-size: 11px; color: var(--text-dim);
+            align-items: center; flex-wrap: wrap;
         }
         .legend-item { display: flex; align-items: center; gap: 5px; }
         .legend-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 
-        /* ── Responsive tiers: keep the canvas the hero ──────────────────────
-           The team panels are big on a full-screen window but must step down -
-           width AND their internals together - as the window narrows, so the
-           map keeps the majority of the width instead of the panels dwarfing
-           it (e.g. a half-screen 16:9 window ≈ 960px). Each tier scales panel
-           width, roster fonts, and the loadout icons/slots in lockstep so the
-           equipment row still fits without wrapping. */
-
-        /* Mid tier (e.g. a ~1100–1400px window). */
-        @media (max-width: 1400px) {
-            .team-panel { width: 280px; min-width: 280px; max-width: 280px; }
-            .panel { padding: 12px 13px; }
-            .player-row { font-size: 14px; padding: 8px 2px; gap: 5px; }
-            .player-name { font-size: 15px; }
-            .player-line2 { gap: 7px; }
-            .player-kda { font-size: 12px; }
-            .player-hp  { font-size: 12px; width: 28px; }
-            .hp-bar-wrap { height: 6px; }
-            .equip-tag { font-size: 10px; padding: 2px 3px; }
-            .equip-tag .equip-ico { height: 19px; }
-            .equip-tag.slot-primary { width: 40px; }
-            .equip-tag.slot-pistol  { width: 32px; }
-            .equip-tag.slot-armor   { width: 26px; }
-            .equip-tag.slot-nade    { width: 19px; }
-            .equip-tag.slot-carry   { width: 24px; }
-        }
-
-        /* Narrow tier - the half-screen 16:9 case the map must dominate. */
-        @media (max-width: 1100px) {
-            .team-panel { width: 215px; min-width: 215px; max-width: 215px; }
-            .panel { padding: 11px 12px; }
-            .player-row { font-size: 13px; padding: 7px 1px; gap: 4px; }
-            .player-name { font-size: 14px; }
-            .player-line1 { gap: 5px; }
-            .player-line2 { gap: 6px; }
-            .player-dot { width: 8px; height: 8px; }
-            .player-kda { font-size: 11px; }
-            .player-hp  { font-size: 11px; width: 24px; }
-            /* The base 42% health-bar share was sized for the wider tiers
-               (320-280px panels) and was never re-checked against this
-               215px one: dot + hp + bar + money + 3 gaps added up to more
-               than the row had, and since none of them may shrink
-               (flex-shrink:0, by design - see .hp-bar-wrap/.player-money's
-               own comments above), the overflow doesn't reflow, it just
-               pushes $money's fixed-width column out past the panel's own
-               right edge and get clipped by its overflow:hidden - visible
-               as a player's money silently cut off mid-figure. */
-            .hp-bar-wrap { width: 30%; min-width: 30px; height: 5px; }
-            .player-money { font-size: 10px; min-width: 44px; }
-            .equip-tags { gap: 2px; }
-            .equip-tag { font-size: 9px; padding: 2px 2px; }
-            .equip-tag .equip-ico { height: 16px; }
-            .equip-tag.slot-primary { width: 30px; }
-            .equip-tag.slot-pistol  { width: 26px; }
-            .equip-tag.slot-armor   { width: 18px; }
-            .equip-tag.slot-nade    { width: 15px; }
-            .equip-tag.slot-carry   { width: 20px; }
-            .equip-tag.nade-first   { margin-left: 6px; }
-        }
+        /* ── Responsive tiers ────────────────────────────────────────────────
+           The roster cards are one compact size (`clamp()` on .team-panel),
+           so only the layout tiers below remain. */
 
         /* Below the shell's 950px breakpoint the layout has to stop being three
            columns: two 215px panels plus a map that still wants 380px do not
@@ -784,7 +808,7 @@
         /* The map row is as tall as the window allows (static/fitview.js sets
            --fit-h and --fit-col on .main-layout). The team columns are capped
            to that height and scroll on their own, so the Display/Draw boxes
-           under Team 2 - taller than the map on a short window - no longer push
+           under Team 2 - taller than the map on a short window - do not push
            the round nav and the playback controls off the page. Wide tiers
            only: stacked, the page is the scroller again. flex-shrink: 0 because
            the column is a flex box, and capping it would otherwise squash the
@@ -871,10 +895,10 @@
         </div>
     </div>
 
-    <!-- Team 2 (first-half T) - fixed on the right. Display/Draw used to be
-         stacked underneath this panel; they're a popover off the control bar
-         now (see #dd-popover below) so they never compete with the roster
-         for the map's height budget. -->
+    <!-- Team 2 (first-half T) - fixed on the right. Display/Draw is a popover
+         off the control bar (see #dd-popover below), not stacked under this
+         panel, so it never competes with the roster for the map's height
+         budget. -->
     <div class="team-panel">
         <div class="panel">
             <div class="panel-title"><span id="team2-name">Team 2</span><span id="team2-money" class="team-money"></span></div>
@@ -884,36 +908,58 @@
 </div>
 
 <div id="controls-wrap">
-    <!-- Round tabs, each aligned to its block in the band below
-         (viewer.js buildRoundNav) - populated after data loads. -->
+    <!-- Every round as one chip (viewer.js buildRoundNav): pick a round here,
+         the band below then shows that round only. -->
     <div id="round-btn-scroll" role="toolbar" aria-label="Rounds"></div>
-    <div id="timeline-wrap">
-        <div id="timeline-track"></div>
-        <div id="timeline-progress"></div>
-        <div id="timeline-segments"></div>
-        <!-- The match's events (kills, utility, bomb) and the locked player's
-             own kills/deaths - viewer.js buildTimelineEvents/Highlights. -->
-        <div id="timeline-events"></div>
-        <div id="timeline-hl"></div>
-        <!-- The custom clip's in/out marks and the span between them. -->
-        <div id="timeline-clip"></div>
-        <input type="range" id="timeline" min="0" value="0" step="1">
-        <div id="timeline-tip" hidden></div>
+    <div class="tl-row">
+        <!-- What each lane of the band holds. -->
+        <div class="tl-lanes" aria-hidden="true"><span>Bomb</span><span>Kills</span><span>Utility</span></div>
+        <div id="timeline-wrap">
+            <div id="timeline-track"></div>
+            <div id="timeline-progress"></div>
+            <!-- The round itself: winner tint, freeze / post-round shading,
+                 the bomb's fuse, 15 s gridlines (viewer.js buildTimelineBase). -->
+            <div id="timeline-segments"></div>
+            <!-- The round's events (kills, utility, bomb) and the locked player's
+                 own kills/deaths - viewer.js buildTimelineEvents/Highlights. -->
+            <div id="timeline-events"></div>
+            <div id="timeline-hl"></div>
+            <!-- The custom clip's in/out marks and the span between them. -->
+            <div id="timeline-clip"></div>
+            <input type="range" id="timeline" min="0" value="0" step="1" aria-label="Round timeline">
+            <div id="timeline-tip" hidden></div>
+        </div>
     </div>
-    <div id="timeline-layers" class="tl-layers"></div>
     <div class="controls-row">
-        <button id="btnPlay">▶ Play</button>
-        <button id="btnPause">⏸ Pause</button>
-        <button id="btnStop">■ Stop</button>
-        <button id="btnSkipBack" title="Back 15s">« 15s</button>
-        <button id="btnSkipFwd" title="Forward 15s">15s »</button>
-        <button id="btnOpenCS2" title="Open the demo in CS2 (no HLAE) - it jumps to this tick by itself, from the followed player's point of view (click a player to follow one first); F8 in game jumps manually">🎮 In CS2</button>
+        <div class="tp-group" role="group" aria-label="Playback">
+            <button id="btnPrevRound" class="tp-btn" title="Back to the start of this round - again for the previous round ( [ )">⏮</button>
+            <button id="btnPlay" class="tp-btn tp-play" title="Play (Space)">▶</button>
+            <button id="btnNextRound" class="tp-btn" title="Next round ( ] )">⏭</button>
+            <button id="btnSkipBack" class="tp-btn" title="Back 5 s (←) - Shift: 15 s">−5s</button>
+            <button id="btnSkipFwd" class="tp-btn" title="Forward 5 s (→) - Shift: 15 s">+5s</button>
+        </div>
+        <div class="tp-group tp-speed" role="group" aria-label="Speed">
+            <button class="speed-btn" data-speed="0.5">½×</button>
+            <button class="speed-btn active" data-speed="1">1×</button>
+            <button class="speed-btn" data-speed="2">2×</button>
+            <button class="speed-btn" data-speed="4">4×</button>
+        </div>
+        <span id="round-clock" class="round-clock" title="Round · time since it went live / its length">R- · 0:00</span>
+        <!-- Which event types the band shows (and how many this round). -->
+        <div id="timeline-layers" class="tl-layers"></div>
+        <div class="tp-right">
+            <!-- What the band spans: this round, or the whole match (M). -->
+            <div class="tp-group" role="group" aria-label="Timeline span">
+                <button id="btnBandRound" class="tp-btn" title="Timeline shows the current round (M)">Round</button>
+                <button id="btnBandMatch" class="tp-btn" title="Timeline shows the whole match (M)">Match</button>
+            </div>
+            <button id="btnOpenCS2" class="tp-btn" title="Open the demo in CS2 (no HLAE) - it jumps to this tick by itself, from the followed player's point of view (click a player to follow one first); F8 in game jumps manually">🎮<span class="tp-lbl"> CS2</span></button>
         <!-- Custom clip: mark in/out on this timeline, follow a player for
              the POV, save it by name (static/customclips.js). Not closed by
              an outside click like ⚙ Display - marking means scrubbing the
              timeline with it open. -->
         <span class="dd-toggle-wrap">
-            <button id="btnClip" title="Cut your own clip: mark in and out on the timeline, follow a player for the point of view, save it, record it">✂ Clip</button>
+            <button id="btnClip" class="tp-btn" title="Cut your own clip: mark in and out on the timeline, follow a player for the point of view, save it, record it">✂<span class="tp-lbl"> Clip</span></button>
             <div id="clip-popover" class="dd-popover clip-popover" style="display:none">
                 <div class="clip-pop-head">
                     <span class="ctl-box-label">Custom clip</span>
@@ -933,12 +979,8 @@
                 <div class="clip-pop-msg" id="clip-pop-msg"></div>
             </div>
         </span>
-        <button class="speed-btn" data-speed="0.5">0.5×</button>
-        <button class="speed-btn active" data-speed="1">1×</button>
-        <button class="speed-btn" data-speed="2">2×</button>
-        <button class="speed-btn" data-speed="4">4×</button>
         <span class="dd-toggle-wrap">
-            <button id="btnDisplayDraw" title="Display &amp; draw options">⚙ Display</button>
+            <button id="btnDisplayDraw" class="tp-btn" title="Display &amp; draw options, map legend, keyboard keys">⚙<span class="tp-lbl"> Display</span></button>
             <div id="dd-popover" class="dd-popover" style="display:none">
                 <div class="ctl-box">
                     <span class="ctl-box-label">Display</span>
@@ -975,24 +1017,30 @@
                     <input type="color" id="tele-color" value="#ff3b3b" title="Draw colour">
                     <button id="btn-tele-clear" title="Clear drawings">Clear</button>
                 </div>
-                <span class="disp-hint">click a player to lock/follow · ctrl+scroll to zoom · drag to pan · dbl-click to reset</span>
+                <div class="ctl-box">
+                    <span class="ctl-box-label">Map legend</span>
+                    <div class="legend">
+                        <div class="legend-item"><span class="legend-dot" style="background:#4a9eff"></span> CT</div>
+                        <div class="legend-item"><span class="legend-dot" style="background:#ffaa22"></span> T</div>
+                        <div class="legend-item"><span class="legend-dot" style="background:rgba(160,210,160,0.9)"></span> Smoke</div>
+                        <div class="legend-item"><span class="legend-dot" style="background:rgba(255,120,30,0.9)"></span> Molotov</div>
+                        <div class="legend-item"><span class="legend-dot" style="background:#ffee66"></span> Flash</div>
+                        <div class="legend-item"><span class="legend-dot" style="background:#ff6633"></span> HE</div>
+                        <div class="legend-item"><span class="legend-dot" style="background:#ff4444"></span> Bomb</div>
+                        <div class="legend-item" style="font-family:monospace;font-size:10px;color:#556070">- - - Firing</div>
+                    </div>
+                </div>
+                <span class="disp-hint">click a player to lock/follow · ctrl+scroll to zoom · drag to pan · dbl-click to reset<br>
+                    keys: Space play/pause · ← → 5s (Shift 15s) · [ ] previous/next round · H hide/show rosters · M round / match timeline</span>
+                <div id="tick-info" title="Debug readout">
+                    TICK <span id="tickDisplay">-</span>
+                    &nbsp;
+                    FRAME <span id="frameDisplay">0 / 0</span>
+                </div>
             </div>
         </span>
-        <div id="tick-info">
-            TICK <span id="tickDisplay">-</span>
-            &nbsp;
-            FRAME <span id="frameDisplay">0 / 0</span>
+            <button id="btnRosters" class="tp-btn" title="Hide / show the team rosters beside the map (H)" aria-pressed="false">⇔<span class="tp-lbl"> Rosters</span></button>
         </div>
-    </div>
-    <div class="legend">
-        <div class="legend-item"><span class="legend-dot" style="background:#4a9eff"></span> CT</div>
-        <div class="legend-item"><span class="legend-dot" style="background:#ffaa22"></span> T</div>
-        <div class="legend-item"><span class="legend-dot" style="background:rgba(160,210,160,0.9)"></span> Smoke</div>
-        <div class="legend-item"><span class="legend-dot" style="background:rgba(255,120,30,0.9)"></span> Molotov</div>
-        <div class="legend-item"><span class="legend-dot" style="background:#ffee66"></span> Flash</div>
-        <div class="legend-item"><span class="legend-dot" style="background:#ff6633"></span> HE</div>
-        <div class="legend-item"><span class="legend-dot" style="background:#ff4444"></span> Bomb</div>
-        <div class="legend-item" style="font-family:monospace;font-size:10px;color:#556070">- - - Firing</div>
     </div>
 </div>
 
@@ -1059,8 +1107,8 @@
         watch:  [document.getElementById('match-hero'),
                  document.getElementById('controls-wrap')],
         // 430 = .map-col's min-width (it would win over a smaller max-width
-        // anyway); 756 = the canvas ceiling.
-        limits: { minSide: 430, maxSide: 756 },
+        // anyway); 1024 = the canvas ceiling (its backing size).
+        limits: { minSide: 430, maxSide: 1024 },
     });
 </script>
 <script src="{{ url_for('static', filename='viewer.js') }}"></script>

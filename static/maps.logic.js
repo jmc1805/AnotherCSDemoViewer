@@ -11,9 +11,8 @@
  *   label      what a human reads: "Dust 2", "Office", "Baggage".
  *
  * Mirrors internal/maps, which does the same job server-side; the alias and label
- * tables are duplicated there on purpose (the browser cannot import Python),
- * so a change here needs the same change there. test/maps.logic.test.mjs and
- * test/maps_test.py assert the two agree.
+ * tables are duplicated there on purpose (the browser cannot import Go), so
+ * a change here needs the same change there. Tests assert the two agree.
  *
  * No DOM: unit-testable under node. Every function is total and side-effect
  * free - an empty or unknown name comes back usable rather than throwing.
@@ -39,7 +38,7 @@
 
     // Canonical name → display label, for the maps whose label is not simply
     // the name with its prefix stripped and title-cased (see `label`).
-    const MAP_LABELS = { de_dust2: 'Dust 2' };
+    const MAP_LABELS = { de_dust2: 'Dust 2', de_cbble: 'Cobblestone' };
 
     const MAP_PREFIXES = ['de_', 'cs_', 'ar_'];
 

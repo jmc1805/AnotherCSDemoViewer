@@ -18,9 +18,9 @@
  *
  * Ticks come from static/chunks.js (`ChunkSource.create`), which decodes v2
  * binary chunks in the shared decoder Web Worker and hands back the same
- * tick-dict shape the old JSON format used - so nothing here knows about the
- * binary format. A `data.ticks` branch remains for pre-2026-07 matches that
- * still carry flat ticks; it is dead for anything parsed since.
+ * tick-dict shape the earlier JSON format used - so nothing here knows about
+ * the binary format. A `data.ticks` branch remains for older matches that
+ * still carry flat ticks in their match JSON; current parses never do.
  *
  * Three conventions that are easy to break:
  *
@@ -57,6 +57,7 @@ const team2MoneyEl    = document.getElementById('team2-money');
 const team1NameEl     = document.getElementById('team1-name');
 const team2NameEl     = document.getElementById('team2-name');
 const roundBtnScroll  = document.getElementById('round-btn-scroll');
+const roundClockEl    = document.getElementById('round-clock');
 const timelineSegs    = document.getElementById('timeline-segments');
 
 // ─── Map Library (shared with multi.js/match.html - static/match2d.logic.js) ──
@@ -65,7 +66,6 @@ const MAP_LIBRARY = Match2DLogic.MAP_LIBRARY;
 // ─── Constants ────────────────────────────────────────────────────────────
 const TICKRATE             = Match2DLogic.TICKRATE;
 const SPRAY_DURATION_TICKS = Match2DLogic.SPRAY_DURATION_TICKS;
-const FLASH_MAX_TICKS      = TICKRATE * 3.4;
 const HE_FADE_TICKS        = Match2DLogic.HE_FADE_TICKS;
 const TRAIL_LOOKBACK_TICKS = 20;
 const KILL_FEED_MAX        = 8;
@@ -87,6 +87,7 @@ const OT_HALF_LEN          = Match2DLogic.OT_HALF_LEN;
 let matchData    = null;   // active chunk window: {tickStr: [players]}
 let sortedTicks  = [];
 let allRounds    = [];
+let matchHalf    = REGULATION_HALF;   // 8 for Wingman (Match2DLogic.halfFor)
 let allKills     = [];
 let allShots     = [];
 let allSmokes    = [];
@@ -170,6 +171,25 @@ let globalTicks  = [];          // [{tick, chunkIdx}] - virtual full-match timel
 // globalTicks is built once per load and never mutated, so the cache is keyed
 // on the array's identity.
 let timelineTickNums = null, timelineTickSrc = null;
+// The round the timeline band shows. The band is ONE round
+// (its window from TimelineLogic.roundWindow, as global-frame indexes
+// bandLo..bandHi), not the match. Up here for the same reason as above:
+// render() reads it on every frame.
+let bandRound = -1, bandWin = null, bandLo = 0, bandHi = 1;
+// What the band spans: 'round' (the playhead's round) or 'match' (the whole
+// match - the Round / Match switch). viewWin is the tick span drawn: bandWin
+// in round mode, first..last tick in match mode. bandBuiltFor keys what the
+// band's markers were last built for, so match mode does not rebuild ~1,000
+// markers every time playback crosses a round.
+const BAND_MODE_KEY = 'cs2viewer.bandMode';
+let bandMode = (() => {
+    try { return localStorage.getItem(BAND_MODE_KEY) === 'match' ? 'match' : 'round'; }
+    catch (e) { return 'round'; }
+})();
+let viewWin = null, bandBuiltFor = null;
+let activeChipIdx = -1;        // the round chip last highlighted
+let bandCounts = {};           // events per layer in the band's round (chip counts)
+let clipMarksRedraw = null;    // set by the custom-clip panel: its marks follow the band
 let loadedChunks = new Set();
 
 const PREFETCH_AHEAD = 1;       // chunks to fetch ahead of playhead
@@ -268,7 +288,7 @@ function getRound(tick) {
  */
 // `bomb[]` is ONE timeline carrying TWO kinds of entry: where the bomb is
 // (plant / defuse / pickup / drop / detonate) and what someone is doing to it
-// (plant_begin / plant_abort / defuse_start / defuse_abort, added 2026-09-10).
+// (plant_begin / plant_abort / defuse_start / defuse_abort).
 //
 // This function is a last-event-wins scan, so it MUST ignore the action
 // events. Without the filter a `defuse_start` - which by definition arrives
@@ -276,8 +296,8 @@ function getRound(tick) {
 // null, and the HUD would drop the PLANTED label and the 40 s countdown at
 // the exact moment they matter most; drawBombOnMap() would stop drawing the
 // bomb too, since it gates on plant/drop. Ask getBombAction() for the other
-// half. (moments.py and sound.logic.js already filter by explicit event name,
-// so they needed no equivalent change.)
+// half. (internal/analysis/moments and sound.logic.js filter by explicit
+// event name, so they need no equivalent.)
 function getBombState(currentTick) {
     // Scope to the current round so stale events from previous rounds don't bleed through.
     const roundStart = currentRoundStart(currentTick);
@@ -310,10 +330,10 @@ function currentRoundStart(currentTick) {
 // rather than assuming. Detection is lazy - it succeeds only once the OT chunk is loaded.
 function tryDetectOtSide() {
     if (otStartSwapped !== null) return;                         // already resolved
-    if (!allRounds.some(r => r.round_num > REGULATION_ROUNDS)) return; // no OT in this match
+    if (!allRounds.some(r => r.round_num > 2 * matchHalf)) return;     // no OT in this match
 
     const r1   = allRounds[0];
-    const otR1 = allRounds.find(r => r.round_num === REGULATION_ROUNDS + 1);
+    const otR1 = allRounds.find(r => r.round_num === 2 * matchHalf + 1);
     if (!r1 || !otR1) return;
 
     const findNearestPlayers = (refTick) => {
@@ -357,12 +377,12 @@ function teamOf(side, roundNum) {
 }
 
 function isSwappedAtRound(roundNum) {
-    if (roundNum <= REGULATION_HALF)   return false;
-    if (roundNum <= REGULATION_ROUNDS) return true;
+    if (roundNum <= matchHalf)     return false;
+    if (roundNum <= 2 * matchHalf) return true;
     tryDetectOtSide();
     // Fallback while OT tick data not yet loaded: assume OT1 first half = same as regulation second half (swapped)
     const baseSwapped = otStartSwapped ?? true;
-    const otHalfIdx   = Math.floor((roundNum - REGULATION_ROUNDS - 1) / OT_HALF_LEN);
+    const otHalfIdx   = Math.floor((roundNum - 2 * matchHalf - 1) / OT_HALF_LEN);
     return (otHalfIdx % 2 === 0) ? baseSwapped : !baseSwapped;
 }
 
@@ -389,12 +409,21 @@ async function fetchChunk(idx) {
 
 /**
  * Make sure the chunk containing `tick` (and its neighbour) is decoded and
- * merged into matchData.
+ * merged into matchData. Calls run one at a time, in call order, so the last
+ * caller's window is the one left loaded; currentIdx is kept on its tick
+ * when the window changes under it.
  * @param {number} tick
- * @returns {Promise<boolean>} true when new ticks were added, so the caller
- *   must re-derive sortedTicks - indices shift when a chunk lands.
+ * @returns {Promise<boolean>} true when the window changed (sortedTicks
+ *   indices shifted).
  */
-async function ensureChunksForTick(tick) {
+let ensureChain = Promise.resolve();
+function ensureChunksForTick(tick) {
+    const run = ensureChain.then(() => loadWindowForTick(tick));
+    ensureChain = run.catch(() => {});
+    return run;
+}
+
+async function loadWindowForTick(tick) {
     const targetIdx = chunkIdxForTick(tick);
     if (targetIdx === -1) return false;
 
@@ -414,6 +443,7 @@ async function ensureChunksForTick(tick) {
     const windowStart = Math.max(0, targetIdx - 1);
     const windowEnd   = targetIdx + PREFETCH_AHEAD;
 
+    const curTick = Number(sortedTicks[currentIdx]);
     matchData = {};
     loadedChunks.clear();
     for (let i = windowStart; i <= windowEnd && i < chunkIndex.length; i++) {
@@ -424,12 +454,18 @@ async function ensureChunksForTick(tick) {
     }
 
     sortedTicks = Object.keys(matchData).sort((a, b) => Number(a) - Number(b));
+    if (Number.isFinite(curTick)) {
+        const i = sortedTicks.findIndex(t => Number(t) >= curTick);
+        currentIdx = i === -1 ? sortedTicks.length - 1 : i;
+    }
     return true;
 }
 
+let seekSeq = 0;   // a newer seek supersedes one still loading
 async function seekToGlobalFrame(globalFrame) {
     const entry = globalTicks[globalFrame];
     if (!entry) return;
+    const seq = ++seekSeq;
 
     showLoading('Loading round data...');
     try {
@@ -437,6 +473,7 @@ async function seekToGlobalFrame(globalFrame) {
     } catch (e) {
         console.error('Chunk load error:', e);
     }
+    if (seq !== seekSeq) return;
     hideLoading();
 
     const tickStr  = String(entry.tick);
@@ -457,7 +494,7 @@ async function seekToGlobalFrame(globalFrame) {
 if (!matchFile) {
     showLoading('Error: No match file specified in URL (?match=...)');
 } else {
-    fetch(`/data/${matchFile}`)
+    fetch(`/data/${encodeURIComponent(matchFile)}`)
         .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
         .then(async data => {
             mapName = MapsLogic.canonical(data.mapName);
@@ -478,6 +515,7 @@ if (!matchFile) {
 
             // ── Non-tick data (never chunked) ──────────────────────────────
             allRounds   = (data.rounds   || []).sort((a, b) => a.start - b.start);
+            matchHalf   = Match2DLogic.halfFor(data);
             allKills    = (data.kills    || []).sort((a, b) => a.tick - b.tick);
             allShots    = (data.shots    || []).sort((a, b) => a.tick - b.tick);
             // end_tick is clamped to the real burn/screen duration - the demo's
@@ -493,7 +531,10 @@ if (!matchFile) {
                 return { ...s, end_tick: end, start: s.start_tick, end };
             });
             allFizzles  = data.fizzles || [];
-            allFlashes  = data.flashes   || [];
+            // Written back so the timeline and every other reader of `data`
+            // count each flash of an older, doubled parse once.
+            data.flashes = Match2DLogic.dedupeFlashes(data.flashes);
+            allFlashes  = data.flashes;
             allHE       = data.he        || [];
             allGrenades = data.grenades  || [];
             allBomb     = (data.bomb     || []).sort((a, b) => a.tick - b.tick);
@@ -792,15 +833,23 @@ function render() {
     const firstTick = globalTicks.length > 0 ? globalTicks[0].tick : 0;
     timeLabel.innerText = formatTime(Math.max(0, currentTick - firstTick) / TICKRATE);
 
-    // Progress bar mapped to the global (full-match) timeline
-    // Binary search, not findIndex: this runs every frame, and a linear scan of
-    // ~150k samples 60 times a second was the most expensive line in render().
+    // The band follows the round the playhead is in: crossing into another
+    // round (playback, a skip, a chip) re-zooms it. Binary search, not
+    // findIndex: this runs every frame, and a linear scan of ~150k samples
+    // 60 times a second was the most expensive line in render().
     const nums   = tickNums();
     const gLow   = TimelineLogic.indexOfTick(nums, currentTick);
-    const gIdx   = nums[gLow] === currentTick ? gLow : currentIdx;
+    const gIdx   = gLow;   // global index; currentIdx is local to the loaded window
+    if (syncBand(currentTick) && isPlaying && !display.freeze && bandWin && currentTick < bandWin.live) {
+        // Playback ran into the next round's freeze time, which the band does
+        // not show (Display → Freeze time): carry on from the moment it goes live.
+        seekToGlobalFrame(TimelineLogic.indexOfTick(nums, bandWin.live));
+    }
     timeline.value = gIdx;
-    const pct = globalTicks.length > 1 ? (gIdx / (globalTicks.length - 1)) * 100 : 0;
+    const span = bandHi - bandLo;
+    const pct = span > 0 ? Math.max(0, Math.min(100, ((gIdx - bandLo) / span) * 100)) : 0;
     timelineProg.style.width = `${pct}%`;
+    updateRoundClock(currentTick);
 
     // Round number
     const roundNum = getRoundNum(currentTick);
@@ -856,7 +905,6 @@ function render() {
     if (team1NameEl) team1NameEl.textContent = 'TEAM 1 · ' + team1Side.toUpperCase();
     if (team2NameEl) team2NameEl.textContent = 'TEAM 2 · ' + (team1Side === 'ct' ? 'T' : 'CT');
     withHudScale(canvas.width / 2, 0, () => drawScoreboard(currentTick));   // pinned to top-centre
-    updateActiveRoundBtn(currentTick);
 }
 
 // ─── Bomb ─────────────────────────────────────────────────────────────────
@@ -1114,15 +1162,13 @@ function drawPlayerMarker(player, pos, currentTick, firingPlayers) {
         // Planting / defusing: a sweeping progress arc around the actor.
         //
         // Geometry and colours come from BombAction so this and the
-        // analyser's ring are literally the same drawing - they used to be
-        // two hand-rolled copies at different sizes (19/3px here, 11/2.5px
-        // there). The analyser's proportions won: at radius 11 the ring
-        // clears the 7px player dot and still sits well inside the 16px lock
-        // ring below, where the old 19 crowded it.
+        // analyser's ring are literally the same drawing. Radius 11 clears
+        // the 7px player dot and still sits well inside the 16px lock ring
+        // below, where a radius of 19 would crowd it.
         //
         // BombAction.drawRing sets no globalAlpha, because this function owns
         // it (lock-ring pulse, death cross) and the multi-level floor fade has
-        // to use ctx.filter for exactly that reason - see CLAUDE.md.
+        // to use ctx.filter for exactly that reason.
         if (bombAction && bombAction.player === player.name && player.health > 0) {
             BombAction.drawRing(ctx, {
                 x: pos.x, y: pos.y,
@@ -1270,10 +1316,11 @@ const formatMoney = FmtLogic.money;
 //
 // The 700ms version was a flick rather than a fade: at 1x the ghost had come
 // and gone before the eye finished moving to the row that changed, which reads
-// as a flicker instead of as damage. It runs over 1.6s now, and the ghost
-// starts partly transparent so the effect is a wash rather than a red bar
-// briefly replacing the health bar.
-const HP_FLASH_MS = 1600;
+// as a flicker instead of as damage. 1.6s was still gone too quickly to follow
+// during playback; it runs over 3s now, and the ghost starts partly
+// transparent so the effect is a wash rather than a red bar briefly replacing
+// the health bar.
+const HP_FLASH_MS = 3000;
 // The ghost holds its tint, then drops away at the end (ease-in), instead of
 // starting to disappear the instant it appears (ease-out). The shrink keeps
 // ease-out - the travel should be quick and the landing gentle.
@@ -1311,23 +1358,23 @@ function updateSidebar(container, players, color, stats, moneyEl) {
             row.className = 'player-row';
             row.dataset.name = p.name;
             row.title = 'Click to lock/follow \u00b7 eye = show/hide on map';
-            // Three stacked rows: (1) player name, (2) K/D/A + health bar +
-            // money, (3) the full-width loadout - the equip tags need more
-            // width than a shared column allows.
+            // Compact card: (1) the name over the health bar -
+            // the bar is the line's background - with the HP number, (2) K/D/A
+            // and money, (3) the loadout, which a dead player's card drops.
             row.innerHTML = `
             <div class="player-line1">
-                <div class="player-dot"></div>
-                <span class="player-name"></span>
-                <span class="player-vis" title="Show/hide on map"></span>
-            </div>
-            <div class="player-line2">
-                <span class="player-kda"><span class="kda-k"></span><span class="kda-sep">/</span><span class="kda-d"></span><span class="kda-sep">/</span><span class="kda-a"></span></span>
-                <div class="player-hp"></div>
                 <div class="hp-bar-wrap">
                     <div class="hp-bar-ghost"></div>
                     <div class="hp-bar"></div>
                     <div class="hp-mark"></div>
                 </div>
+                <div class="player-dot"></div>
+                <span class="player-name"></span>
+                <span class="player-hp"></span>
+                <span class="player-vis" title="Show/hide on map"></span>
+            </div>
+            <div class="player-line2">
+                <span class="player-kda"><span class="kda-k"></span><span class="kda-sep">/</span><span class="kda-d"></span><span class="kda-sep">/</span><span class="kda-a"></span></span>
                 <span class="player-money"></span>
             </div>
             <div class="player-equip">
@@ -1365,6 +1412,7 @@ function updateSidebar(container, players, color, stats, moneyEl) {
         if (p.money != null) { teamMoney += p.money; hasMoney = true; }
 
         setClass(r.row, 'locked', p.name === lockedName);
+        setClass(r.row, 'dead', dead);
         setClass(r.row, 'hidden-player', hiddenPlayers.has(p.name));
         setStyle(r.dot, 'background', dead ? '#333' : color);
         setText(r.name, p.name);
@@ -1441,7 +1489,7 @@ function buildEquipTags(player) {
     if (activeRaw) inv.add(activeRaw);
 
     // Real equipment icon (static/assets/equipment/) when present, else the text
-    // label - the fixed-slot layout is identical either way (§1 assets, §2).
+    // label - the fixed-slot layout is identical either way.
     const equipIcon = (key) => (key && window.Assets && Assets.available()) ? Assets.url('equipment', key) : null;
     const slot = (cls, label, active, empty, title, iconKey) => {
         let inner = label;
@@ -1534,10 +1582,11 @@ function animate(timestamp) {
     // stalling for the gap's real duration.
     //
     // The clock advances by each consumed interval (`lastFrameTime +=`), and
-    // several snapshots may be consumed in one frame. It used to reset to
-    // `timestamp` and advance at most one snapshot per frame, dropping the
-    // remainder every time: 32 Hz snapshots on a 60 Hz display ran ~7% slow,
-    // ~11% at 144 Hz, and 2x at 60 Hz could never exceed one snapshot a frame.
+    // several snapshots may be consumed in one frame. Resetting to
+    // `timestamp` and advancing at most one snapshot per frame would drop the
+    // remainder every time: 32 Hz snapshots on a 60 Hz display would run ~7%
+    // slow, ~11% at 144 Hz, and 2x at 60 Hz could never exceed one snapshot a
+    // frame.
     // Same fix as instantreplay.js; MAX_CATCHUP_FRAMES resyncs after a stall
     // (a backgrounded tab) instead of fast-forwarding through it.
     const MAX_CATCHUP_FRAMES = 8;
@@ -1548,8 +1597,7 @@ function animate(timestamp) {
         return (dtTicks / TICKRATE) * 1000 / speedMult;
     };
     if (currentIdx >= sortedTicks.length - 1) {
-        isPlaying = false;
-        document.getElementById('btnPlay').classList.remove('active');
+        pause();
         return;
     }
     let advanced = 0;
@@ -1563,12 +1611,7 @@ function animate(timestamp) {
     if (advanced) {
         if (chunkIndex.length > 0 && sortedTicks.length - 1 - currentIdx < 64) {
             const nextTick = Number(sortedTicks[currentIdx]);
-            ensureChunksForTick(nextTick).then(changed => {
-                if (changed) {
-                    const idx = sortedTicks.indexOf(String(nextTick));
-                    if (idx !== -1) currentIdx = idx;
-                }
-            });
+            ensureChunksForTick(nextTick).catch(e => console.error('Chunk load error:', e));
         }
         render();
     }
@@ -1666,8 +1709,12 @@ function onSidebarClick(e) {
     on('opt-sound',     'change', (e) => { display.sound     = e.target.checked; if (!isPlaying) render(); });
     on('opt-drops',     'change', (e) => { display.drops     = e.target.checked; if (!isPlaying) render(); });
     on('opt-bomb',      'change', (e) => { display.bomb      = e.target.checked; if (!isPlaying) render(); });
-    // No re-render: this one only changes where a future round click lands.
-    on('opt-freeze',    'change', (e) => { display.freeze    = e.target.checked; });
+    // Freeze time changes where a round click lands AND where the band starts.
+    on('opt-freeze',    'change', (e) => {
+        display.freeze = e.target.checked;
+        if (bandRound >= 0) setBandRound(bandRound);
+        if (!isPlaying) render();
+    });
     const layerBox = document.getElementById('layer-box');
     if (layerBox) layerBox.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-layer]');
@@ -1722,22 +1769,27 @@ function onSidebarClick(e) {
 })();
 
 // ─── Controls ─────────────────────────────────────────────────────────────
-document.getElementById('btnPlay').onclick = function () {
-    if (!isPlaying && matchData) {
-        isPlaying = true; this.classList.add('active');
-        lastFrameTime = performance.now();
-        requestAnimationFrame(animate);
-    }
-};
-document.getElementById('btnPause').onclick = () => {
+// One Play/Pause toggle (Space). Stop is gone: ⏮ goes back to the round's start.
+function setPlayingUI(on) {
+    const b = document.getElementById('btnPlay');
+    if (!b) return;
+    b.classList.toggle('active', on);
+    b.textContent = on ? '❚❚' : '▶';
+    b.title = on ? 'Pause (Space)' : 'Play (Space)';
+}
+function play() {
+    if (isPlaying || !matchData) return;
+    isPlaying = true;
+    setPlayingUI(true);
+    lastFrameTime = performance.now();
+    requestAnimationFrame(animate);
+}
+function pause() {
     isPlaying = false;
-    document.getElementById('btnPlay').classList.remove('active');
-};
-document.getElementById('btnStop').onclick = () => {
-    isPlaying = false; currentIdx = 0;
-    document.getElementById('btnPlay').classList.remove('active');
-    render();
-};
+    setPlayingUI(false);
+}
+function togglePlay() { if (isPlaying) pause(); else play(); }
+document.getElementById('btnPlay').onclick = togglePlay;
 timeline.oninput = async e => {
     await seekToGlobalFrame(parseInt(e.target.value));
 };
@@ -1773,26 +1825,83 @@ document.querySelectorAll('.speed-btn').forEach(btn => {
     window.addEventListener('resize', close);
 })();
 
-// ─── Skip ±15s ───────────────────────────────────────────────────────────
-const SKIP_TICKS = 15 * TICKRATE; // 15 seconds
+// ─── Skip ±5 s (Shift: 15 s) and previous / next round ───────────────────
+const SKIP_TICKS      = 5  * TICKRATE;
+const SKIP_LONG_TICKS = 15 * TICKRATE;
 
+const playheadTick = () => Number(sortedTicks[currentIdx]);
+
+// From the playhead, not the slider: the slider is clamped to the band's
+// round, so in freeze time (not shown) its value is not where playback is.
 async function skipByTicks(deltaTicks) {
     if (!globalTicks.length) return;
-    const curFrame = parseInt(timeline.value) || 0;
-    const entry    = globalTicks[curFrame];
-    if (!entry) return;
-    const targetTick = entry.tick + deltaTicks;
-    let best = 0, bestDiff = Infinity;
-    for (let i = 0; i < globalTicks.length; i++) {
-        const diff = Math.abs(globalTicks[i].tick - targetTick);
-        if (diff < bestDiff) { bestDiff = diff; best = i; }
-        if (globalTicks[i].tick > targetTick + SKIP_TICKS * 2) break;
-    }
-    await seekToGlobalFrame(best);
+    const t = playheadTick();
+    if (!Number.isFinite(t)) return;
+    await seekToGlobalFrame(TimelineLogic.indexOfTick(tickNums(), t + deltaTicks));
 }
+const skipSize = e => (e && e.shiftKey ? SKIP_LONG_TICKS : SKIP_TICKS);
+document.getElementById('btnSkipBack').onclick = e => skipByTicks(-skipSize(e));
+document.getElementById('btnSkipFwd').onclick  = e => skipByTicks(+skipSize(e));
 
-document.getElementById('btnSkipBack').onclick = () => skipByTicks(-SKIP_TICKS);
-document.getElementById('btnSkipFwd').onclick  = () => skipByTicks(+SKIP_TICKS);
+// ⏮: back to this round's start; pressed again within 2 s of it, the round before.
+function prevRound() {
+    if (bandRound < 0) return;
+    const t = playheadTick();
+    const intoRound = t - roundJumpTick(allRounds[bandRound]);
+    jumpToRound(intoRound > 2 * TICKRATE || bandRound === 0 ? bandRound : bandRound - 1);
+}
+function nextRound() {
+    if (bandRound + 1 < allRounds.length) jumpToRound(bandRound + 1);
+}
+document.getElementById('btnPrevRound').onclick = prevRound;
+document.getElementById('btnNextRound').onclick = nextRound;
+
+// ─── Rosters beside the map: hide / show (⇔ Rosters, H) ───────────────────
+// A per-user preference like hudScale, so it persists; storage failing just
+// means it starts shown.
+const ROSTERS_KEY = 'cs2viewer.rostersHidden';
+function setRostersHidden(hidden, save) {
+    const row = document.querySelector('.main-layout');
+    if (!row) return;
+    row.classList.toggle('rosters-hidden', hidden);
+    const b = document.getElementById('btnRosters');
+    if (b) { b.classList.toggle('active', hidden); b.setAttribute('aria-pressed', String(hidden)); }
+    if (save) {
+        try { localStorage.setItem(ROSTERS_KEY, hidden ? '1' : '0'); }
+        catch (err) { /* storage blocked - the toggle still works this session */ }
+    }
+    window.__fitView?.refresh();
+}
+function toggleRosters() {
+    const row = document.querySelector('.main-layout');
+    setRostersHidden(!(row && row.classList.contains('rosters-hidden')), true);
+}
+document.getElementById('btnRosters').onclick = toggleRosters;
+document.getElementById('btnBandRound').onclick = () => setBandMode('round', true);
+document.getElementById('btnBandMatch').onclick = () => setBandMode('match', true);
+setBandMode(bandMode, false);
+try { setRostersHidden(localStorage.getItem(ROSTERS_KEY) === '1', false); }
+catch (err) { /* storage blocked - rosters stay shown */ }
+
+// ─── Keyboard ─────────────────────────────────────────────────────────────
+// Space play/pause · ←/→ 5 s (Shift 15 s) · [ ] previous/next round ·
+// H rosters · M round / match timeline. Never while typing (the clip name), and never with a modifier;
+// the clip panel's own I / O keys are untouched.
+document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target;
+    if (t && t !== timeline && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    switch (e.key) {
+        case ' ':          e.preventDefault(); togglePlay(); break;
+        case 'ArrowLeft':  e.preventDefault(); skipByTicks(-skipSize(e)); break;
+        case 'ArrowRight': e.preventDefault(); skipByTicks(+skipSize(e)); break;
+        case '[':          prevRound(); break;
+        case ']':          nextRound(); break;
+        case 'h': case 'H': toggleRosters(); break;
+        case 'm': case 'M': setBandMode(bandMode === 'match' ? 'round' : 'match', true); break;
+        default: return;
+    }
+});
 
 // ─── Jump into the real demo ─────────────────────────────────────────────
 // Opens the original .dem in CS2 at whatever tick is on screen, spectating
@@ -1847,7 +1956,7 @@ let clipPanelRefresh = null;    // called by setLock: the POV follows the lock
         if (!box) return;
         box.innerHTML = '';
         if (!globalTicks.length) return;
-        const pct = t => TimelineLogic.fracOfTick(tickNums(), t) * 100;
+        const pct = t => tickToPct(t);   // the band shows one round
         if (markIn != null && markOut != null) {
             const a = pct(Math.min(markIn, markOut)), b = pct(Math.max(markIn, markOut));
             box.innerHTML = `<div class="tl-clip-range" style="left:${a}%;width:${Math.max(b - a, 0.2)}%"></div>`;
@@ -1871,6 +1980,7 @@ let clipPanelRefresh = null;    // called by setLock: the POV follows the lock
         drawMarks();
     }
     clipPanelRefresh = () => { if (pop.style.display !== 'none') refresh(); };
+    clipMarksRedraw = drawMarks;
 
     const say = (text, isErr) => { msg.textContent = text || ''; msg.classList.toggle('clip-err', !!isErr); };
     const open  = () => { pop.style.display = ''; btn.classList.add('active'); say(''); refresh(); };
@@ -1918,53 +2028,45 @@ let clipPanelRefresh = null;    // called by setLock: the POV follows the lock
     saveRecBtn.onclick = () => save(true);
 })();
 
-// ─── Round Navigator ──────────────────────────────────────────────────────
-/**
- * Where round `i` sits on the timeline, in percent: from its start to its end
- * (or, on an old parse with no `end`, the next round's start). The ONE source
- * for both the round tabs and the band's round blocks, so a tab is always
- * exactly as wide as the block under it. null when the round has no width.
- */
-function roundSpanPct(i) {
-    const round = allRounds[i], next = allRounds[i + 1];
-    if (!round || !globalTicks.length) return null;
-    const endTick = round.end ?? (next ? next.start : globalTicks[globalTicks.length - 1].tick);
-    const from = tickToPct(round.start), to = tickToPct(endTick);
-    return to > from ? { from, to } : null;
+// ─── Round strip ──────────────────────────────────────────────────────────
+// Every round as one equal chip (a tab as wide as its block on a
+// whole-match band makes a short round a sliver); the band shows one round,
+// so rounds are picked here.
+
+/** Where a jump to a round lands: the go-live, or the buy with Freeze time on. */
+function roundJumpTick(round) {
+    return display.freeze ? (round.start ?? round.freeze_end) : (round.freeze_end ?? round.start);
 }
 
-/** Where the side-swap divider before round `i` goes (percent), or null when
- *  the sides don't swap there: half-time, and the start of each overtime
- *  half - from isSwappedAtRound, so it follows the OT side detection. */
-function swapDividerPct(i) {
+async function jumpToRound(i) {
+    const round = allRounds[i];
+    if (!round || !globalTicks.length) return;
+    await seekToGlobalFrame(TimelineLogic.indexOfTick(tickNums(), roundJumpTick(round)));
+}
+
+/** Do the sides swap before round i? Half-time and each overtime half, from
+ *  isSwappedAtRound, so it follows the OT side detection. */
+function isSwapBefore(i) {
     const round = allRounds[i], prev = allRounds[i - 1];
-    if (!round || !prev) return null;
-    if (isSwappedAtRound(round.round_num) === isSwappedAtRound(prev.round_num)) return null;
-    return (tickToPct(prev.end ?? round.start) + tickToPct(round.start)) / 2;
+    return !!(round && prev && isSwappedAtRound(round.round_num) !== isSwappedAtRound(prev.round_num));
 }
 
 function buildRoundNav() {
     roundBtnScroll.innerHTML = '';
-    if (!allRounds.length || !globalTicks.length) return;
+    activeChipIdx = -1;
+    if (!allRounds.length) return;
 
     allRounds.forEach((round, i) => {
-        const span = roundSpanPct(i);
-        if (!span) return;
-        const swapAt = swapDividerPct(i);
-        if (swapAt != null) {
+        if (isSwapBefore(i)) {
             const div = document.createElement('div');
             div.className = 'round-divider';
-            div.style.left = swapAt + '%';
+            div.title = 'Sides swap';
             roundBtnScroll.appendChild(div);
         }
 
         const btn = document.createElement('button');
         btn.className = 'round-btn';
         btn.dataset.roundIdx = i;
-        // A 1px gutter each side, so neighbouring tabs read as separate even
-        // where the post-round gap between two blocks is a pixel wide.
-        btn.style.left  = `calc(${span.from.toFixed(3)}% + 1px)`;
-        btn.style.width = `calc(${(span.to - span.from).toFixed(3)}% - 2px)`;
 
         const winner     = (round.winner || '').toLowerCase();
         const site       = getRoundSite(round);
@@ -1977,23 +2079,10 @@ function buildRoundNav() {
             `<span class="rnum">${round.round_num}</span>` +
             (sideLetter ? `<span class="rside ${winner}">${sideLetter}</span>` : '');
         btn.title = `Round ${round.round_num} - ${winner.toUpperCase()} win${site ? ' · site ' + site.toUpperCase() : ''}${reasonTxt ? ' · ' + reasonTxt : ''}`;
-
-        btn.onclick = async () => {
-            // With "Freeze time" on, land on the buy instead of the go-live.
-            const jumpTick = display.freeze
-                ? (round.start ?? round.freeze_end)
-                : (round.freeze_end ?? round.start);
-            let best = 0, bestDiff = Infinity;
-            for (let j = 0; j < globalTicks.length; j++) {
-                const diff = Math.abs(globalTicks[j].tick - jumpTick);
-                if (diff < bestDiff) { bestDiff = diff; best = j; }
-                if (globalTicks[j].tick > jumpTick + 256) break;
-            }
-            await seekToGlobalFrame(best);
-        };
-
+        btn.onclick = () => jumpToRound(i);
         roundBtnScroll.appendChild(btn);
     });
+    updateActiveRoundBtn();
 }
 
 /** Determine the bomb site from bomb events within this round */
@@ -2021,26 +2110,104 @@ function roundReasonIcon(reason)  { return Match2DLogic.roundReasonIcon(reason, 
 function roundReasonLabel(reason) { return Match2DLogic.roundReasonLabel(reason); }
 
 /**
- * Highlight the active round button based on current tick.
+ * Highlight the band's round chip and keep it in view.
  *
- * THIS FUNCTION MUST NOT SCROLL. It ran `btn.scrollIntoView({block:'nearest'})`
- * on the active button, and it is called from `render()` - so during playback
- * it fired ~60 times a second. `#round-btn-scroll` is `flex-wrap: wrap` and has
- * no scrollable ancestor of its own (the name is a leftover from when the
- * rounds were one horizontal strip), so the only thing that call could ever
- * scroll was the PAGE. On a full-screen window the round nav is already on
- * screen and `'nearest'` is a no-op, which is why it went unnoticed; on a
- * quarter window the nav sits below the fold, so every frame dragged the page
- * back down to it and scrolling up was impossible while a replay was running.
- * The buttons all wrap and are always visible - there is nothing to scroll to.
+ * MUST NOT scroll the page. An older version called scrollIntoView() on the
+ * active button from render(), ~60 times a second, and on a quarter window -
+ * where the nav sits below the fold - that dragged the page back down every
+ * frame. Only the strip itself is scrolled here (scrollLeft), and only when
+ * the band's round actually changes.
  */
-function updateActiveRoundBtn(currentTick) {
-    const roundNum = getRoundNum(currentTick);
-    document.querySelectorAll('.round-btn').forEach(btn => {
-        const idx = parseInt(btn.dataset.roundIdx);
-        const r   = allRounds[idx];
-        btn.classList.toggle('active-round', !!(r && r.round_num === roundNum));
+function updateActiveRoundBtn() {
+    if (activeChipIdx === bandRound) return;
+    activeChipIdx = bandRound;
+    let active = null;
+    roundBtnScroll.querySelectorAll('.round-btn').forEach(btn => {
+        const on = Number(btn.dataset.roundIdx) === bandRound;
+        btn.classList.toggle('active-round', on);
+        if (on) active = btn;
     });
+    if (!active) return;
+    const sb = roundBtnScroll.getBoundingClientRect(), ab = active.getBoundingClientRect();
+    if (ab.left < sb.left) roundBtnScroll.scrollLeft -= (sb.left - ab.left) + 8;
+    else if (ab.right > sb.right) roundBtnScroll.scrollLeft += (ab.right - sb.right) + 8;
+}
+
+// ─── Round band ───────────────────────────────────────────────────────────
+/** Re-zoom the band when the playhead's round changes. true when it did. */
+function syncBand(tick) {
+    const i = TimelineLogic.roundIndexAt(allRounds, tick);
+    if (i === bandRound) return false;
+    setBandRound(i);
+    return true;
+}
+
+/** Point the band at round i: its tick window, the slider's frame range, and
+ *  everything drawn on the band. */
+function setBandRound(i) {
+    bandRound = i;
+    const nums = tickNums();
+    const n = nums.length;
+    bandWin = (i >= 0 && n) ? TimelineLogic.roundWindow(allRounds, i, { freeze: display.freeze, lastTick: nums[n - 1] }) : null;
+    if (bandMode === 'match') {
+        bandLo = 0;
+        bandHi = Math.max(1, n - 1);
+        viewWin = n ? { from: nums[0], to: nums[n - 1] } : null;
+    } else if (bandWin) {
+        bandLo = TimelineLogic.indexOfTick(nums, bandWin.from);
+        // The next round's first sample is not this round's.
+        let hi = TimelineLogic.indexOfTick(nums, bandWin.to);
+        if (nums[hi] >= bandWin.to && hi > bandLo + 1) hi--;
+        bandHi = Math.max(bandLo + 1, hi);
+        viewWin = bandWin;
+    } else {
+        bandLo = 0;
+        bandHi = Math.max(1, n - 1);
+        viewWin = null;
+    }
+    timeline.min = bandLo;
+    timeline.max = bandHi;
+    const key = bandMode === 'match' ? 'match' : `r${i}${display.freeze ? 'f' : ''}`;
+    if (key !== bandBuiltFor) {
+        bandBuiltFor = key;
+        buildTimelineBase();
+        buildTimelineEvents();
+        buildTimelineHighlights();
+        if (clipMarksRedraw) clipMarksRedraw();
+    }
+    updateActiveRoundBtn();
+}
+
+/** Round / Match: what the band spans. Remembered, like the layer chips. */
+function setBandMode(mode, persist) {
+    bandMode = mode === 'match' ? 'match' : 'round';
+    document.getElementById('btnBandRound')?.classList.toggle('active', bandMode === 'round');
+    document.getElementById('btnBandMatch')?.classList.toggle('active', bandMode === 'match');
+    if (persist) {
+        try { localStorage.setItem(BAND_MODE_KEY, bandMode); }
+        catch (e) { /* storage blocked - the switch still works this session */ }
+    }
+    bandBuiltFor = null;
+    if (globalTicks.length) setBandRound(bandRound);
+    if (!isPlaying) render();
+}
+
+/** "R5 0:37" for any tick - the round it is in and that round's clock. */
+function roundStamp(tick) {
+    const i = TimelineLogic.roundIndexAt(allRounds, tick);
+    const nums = tickNums();
+    const w = i >= 0 ? TimelineLogic.roundWindow(allRounds, i, { lastTick: nums[nums.length - 1] }) : null;
+    return w ? `R${allRounds[i].round_num} ${TimelineLogic.roundClock(tick, w.live, TICKRATE)}` : '';
+}
+
+/** "R5 · 0:37 / 1:55" - the band's round, the playhead's round time, its length. */
+function updateRoundClock(tick) {
+    if (!roundClockEl) return;
+    const round = allRounds[bandRound];
+    if (!round || !bandWin) { setText(roundClockEl, 'R- · 0:00'); return; }
+    const len = round.end != null ? round.end : bandWin.to;
+    setText(roundClockEl, `R${round.round_num} · ${TimelineLogic.roundClock(tick, bandWin.live, TICKRATE)}`
+        + ` / ${TimelineLogic.roundClock(len, bandWin.live, TICKRATE)}`);
 }
 
 // ─── Segmented Timeline ───────────────────────────────────────────────────
@@ -2060,8 +2227,14 @@ function tickNums() {
     return timelineTickNums;
 }
 
+/** Where a tick sits on the band (its round's window), in percent. */
 function tickToPct(tick) {
-    return TimelineLogic.fracOfTick(tickNums(), tick) * 100;
+    return TimelineLogic.windowFrac(tickNums(), bandLo, bandHi, tick) * 100;
+}
+
+/** Is a tick inside what the band shows (its round, or the whole match)? */
+function inBand(tick) {
+    return !!viewWin && tick >= viewWin.from && tick <= viewWin.to;
 }
 
 const TIMELINE_LAYERS_KEY = 'cs2viewer.timelineLayers';
@@ -2072,57 +2245,88 @@ let timelineLayers = (() => {
     catch (err) { return TimelineLogic.layerState(null); }
 })();
 let timelineEvents = null;    // TimelineLogic.viewerEvents(...), built lazily per load
-let timelineShown  = [];      // [{frac, title}] of drawn events, for the hover readout
-let timelineRoundSpans = [];  // [{from, to, title}] per round block - the readout's fallback
+let timelineShown  = [];      // [{frac, title, tick}] of drawn events: hover readout + click-to-seek
 
 function buildTimelineSegments() {
+    bandBuiltFor = null;
     buildTimelineBase();
     timelineEvents = null;    // new match data - re-derive
     buildTimelineEvents();
     buildTimelineHighlights();
 }
 
+/**
+ * The band's round itself: tinted by who won it, freeze time (when shown) and
+ * post-round time hatched, the bomb's remaining fuse shaded on the bomb lane
+ * after a plant, and a gridline every 15 s labelled with its round time.
+ */
 function buildTimelineBase() {
     timelineSegs.innerHTML = '';
-    if (!allRounds.length || !globalTicks.length) return;
+    if (bandMode === 'match') { buildMatchBase(); return; }
+    const round = allRounds[bandRound];
+    if (!round || !bandWin || !globalTicks.length) return;
+    const pct = t => tickToPct(t).toFixed(3);
+    const winner = (round.winner || '').toLowerCase();
+    const side = winner === 'ct' || winner === 't' ? winner : '';
+    let html = `<div class="tl-round ${side}" style="left:0;width:100%"></div>`;
+    if (bandWin.from < bandWin.live)
+        html += `<div class="tl-freeze" style="left:0;width:${pct(bandWin.live)}%"></div>`;
+    if (round.end != null && round.end < bandWin.to)
+        html += `<div class="tl-post" style="left:${pct(round.end)}%;right:0"></div>`;
+    const plant = allBomb.find(b => b.event === 'plant' && inBand(b.tick));
+    if (plant) {
+        const stop = allBomb.find(b => (b.event === 'defuse' || b.event === 'detonate') && b.tick > plant.tick && inBand(b.tick));
+        const endT = Math.min(plant.tick + BOMB_TIME_TICKS, stop ? stop.tick : Infinity, round.end ?? bandWin.to);
+        const w = Math.max(0, tickToPct(endT) - tickToPct(plant.tick));
+        html += `<div class="tl-fuse" style="left:${pct(plant.tick)}%;width:${w.toFixed(3)}%"></div>`;
+    }
+    const secs = Math.max(0, (bandWin.to - bandWin.live) / TICKRATE);
+    for (const sec of TimelineLogic.gridSeconds(secs, 10)) {
+        const t = bandWin.live + sec * TICKRATE;
+        html += `<div class="tl-grid" style="left:${pct(t)}%"><span>${TimelineLogic.roundClock(t, bandWin.live, TICKRATE)}</span></div>`;
+    }
+    timelineSegs.innerHTML = html;
+}
 
-    // One block per round, tinted by the side that won it, under the round's
-    // tab (same span - roundSpanPct). The number lives on the tab; the gap
-    // between blocks is post-round time.
-    timelineRoundSpans = [];
+/**
+ * Match mode: every round a block tinted by who won it (its chip above says
+ * how), with a dashed divider at each side swap - the whole-match view, one
+ * switch away from the round band.
+ */
+function buildMatchBase() {
+    if (!allRounds.length || !globalTicks.length) return;
+    const nums = tickNums();
+    const last = nums[nums.length - 1];
     let html = '';
     allRounds.forEach((round, i) => {
-        const span = roundSpanPct(i);
-        if (!span) return;
+        const next = allRounds[i + 1];
+        const endTick = round.end ?? (next ? next.start : last);
+        const from = tickToPct(round.start), to = tickToPct(endTick);
+        if (!(to > from)) return;
         const winner = (round.winner || '').toLowerCase();
         const side = winner === 'ct' || winner === 't' ? winner : '';
-        const reason = roundReasonLabel(round.reason);
-        timelineRoundSpans.push({
-            from: span.from / 100, to: span.to / 100,
-            title: `Round ${round.round_num}` + (side ? ` · ${side.toUpperCase()} win` : '')
-                 + (reason ? ` · ${reason}` : ''),
-        });
-        html += `<div class="tl-round ${side}" style="left:${span.from.toFixed(3)}%;`
-              + `width:${(span.to - span.from).toFixed(3)}%"></div>`;
-        // The side swap (half-time, and each overtime half): a dashed divider
-        // in the gap before the first round on the new sides.
-        const swapAt = swapDividerPct(i);
-        if (swapAt != null) html += `<div class="tl-half" style="left:${swapAt.toFixed(3)}%"></div>`;
+        html += `<div class="tl-round ${side}" style="left:${from.toFixed(3)}%;width:${(to - from).toFixed(3)}%"></div>`;
+        if (isSwapBefore(i)) {
+            const prev = allRounds[i - 1];
+            const at = (tickToPct(prev.end ?? round.start) + from) / 2;
+            html += `<div class="tl-half" style="left:${at.toFixed(3)}%"></div>`;
+        }
     });
     timelineSegs.innerHTML = html;
 }
 
 /**
- * The match's events on the bar, one element per event of every layer that is
- * on: kills coloured by the killer's side, utility by the thrower's side, and
- * the bomb's plant / defuse / detonation. Built as one HTML string - a match
- * is ~1,000 markers and this runs again on every layer toggle.
+ * The band round's events, one element per event of every layer that is on:
+ * kills coloured by the killer's side (a white head for a headshot), utility
+ * by the thrower's side, and the bomb's plant / defuse / detonation - each in
+ * its lane. The tip names each with its round time.
  */
 function buildTimelineEvents() {
     const box = document.getElementById('timeline-events');
     timelineShown = [];
+    bandCounts = {};
     if (!box) return;
-    if (!globalTicks.length) { box.innerHTML = ''; renderTimelineLayerChips(); return; }
+    if (!globalTicks.length || !viewWin) { box.innerHTML = ''; renderTimelineLayerChips(); return; }
     if (!timelineEvents) {
         timelineEvents = TimelineLogic.viewerEvents({
             kills: allKills, shots: allShots, flashes: allFlashes, smokes: allSmokes,
@@ -2132,13 +2336,19 @@ function buildTimelineEvents() {
             isSwapped: r => isSwappedAtRound(r),
         });
     }
-    const ticks = tickNums();
     let html = '';
     for (const e of timelineEvents) {
+        if (!inBand(e.tick)) continue;
+        bandCounts[e.layer] = (bandCounts[e.layer] || 0) + 1;
         if (!timelineLayers[e.layer]) continue;
-        const frac = TimelineLogic.fracOfTick(ticks, e.tick);
-        timelineShown.push({ frac, title: e.title });
-        html += `<i class="tl-ev g-${e.shape} ${e.side || 'unk'}" style="left:${(frac * 100).toFixed(3)}%"></i>`;
+        const frac = tickToPct(e.tick) / 100;
+        const rest = String(e.title).replace(/^R\d+ · /, '');
+        const title = bandMode === 'match'
+            ? `${roundStamp(e.tick)} · ${rest}`
+            : `${TimelineLogic.roundClock(e.tick, bandWin.live, TICKRATE)} · ${rest}`;
+        timelineShown.push({ frac, title, tick: e.tick });
+        const hs = e.shape === 'kill' && /, HS\)$/.test(e.title) ? ' hs' : '';
+        html += `<i class="tl-ev g-${e.shape} ${e.side || 'unk'}${hs}" style="left:${(frac * 100).toFixed(3)}%"></i>`;
     }
     box.innerHTML = html;
     renderTimelineLayerChips();
@@ -2151,14 +2361,15 @@ function buildTimelineHighlights() {
     const box = document.getElementById('timeline-hl');
     if (!box) return;
     box.innerHTML = '';
-    if (!lockedName || !globalTicks.length) return;
+    if (!lockedName || !globalTicks.length || !viewWin) return;
     const ticks = tickNums();
     for (const k of allKills) {
         if (k.attacker_name !== lockedName && k.victim_name !== lockedName) continue;
+        if (!inBand(k.tick)) continue;
         const gf = TimelineLogic.indexOfTick(ticks, k.tick);
         const m = document.createElement('div');
         m.className = k.attacker_name === lockedName ? 'seg-hl seg-hl-kill' : 'seg-hl seg-hl-death';
-        m.style.left = TimelineLogic.fracOfTick(ticks, k.tick) * 100 + '%';
+        m.style.left = tickToPct(k.tick) + '%';
         m.title = `${k.attacker_name || '?'} › ${k.victim_name || '?'}`;
         m.style.cursor = 'pointer';
         m.addEventListener('click', () => seekToGlobalFrame(gf));
@@ -2166,17 +2377,18 @@ function buildTimelineHighlights() {
     }
 }
 
-/** The layer toggles under the bar: glyph, name, how many there are. */
+/** The layer toggles in the control row: glyph, name, how many the band's
+ *  round has (counted whether the layer is on or off). */
 function renderTimelineLayerChips() {
     const row = document.getElementById('timeline-layers');
     if (!row) return;
-    const counts = TimelineLogic.layerCounts(timelineEvents || []);
+    const counts = bandCounts;
     const glyph = { kills: 'kill', flashes: 'flash', smokes: 'smoke', he: 'he',
                     molotovs: 'molotov', bomb: 'bomb-plant' };
     row.innerHTML = TimelineLogic.LAYERS.map(l =>
         `<button type="button" class="tl-layer${timelineLayers[l.key] ? ' on' : ''}" data-layer="${l.key}"`
-        + ` aria-pressed="${timelineLayers[l.key]}" title="Show ${l.label.toLowerCase()} on the timeline">`
-        + `<i class="tl-glyph g-${glyph[l.key]}"></i>${l.label} <b>${FmtLogic.num(counts[l.key])}</b></button>`
+        + ` aria-pressed="${timelineLayers[l.key]}" title="${l.label} this round - click to show / hide on the timeline">`
+        + `<i class="tl-glyph g-${glyph[l.key]}"></i><span class="tl-lbl">${l.label}</span> <b>${FmtLogic.num(counts[l.key] || 0)}</b></button>`
     ).join('')
         + '<span class="tl-sides" title="Marker colour is the side that did it">'
         + '<i class="ct"></i>CT <i class="t"></i>T</span>';
@@ -2208,14 +2420,17 @@ function wireTimelineLayers() {
             const d = Math.abs(s.frac * r.width - x);
             if (d < bestD) { bestD = d; best = s; }
         }
-        // No event under the cursor: name the round block it is over instead.
+        // No event under the cursor: the round and round time there instead.
         let text, at;
         if (best) { text = best.title; at = best.frac * r.width; }
         else {
-            const f = x / r.width;
-            const round = timelineRoundSpans.find(s => f >= s.from && f <= s.to);
-            if (!round) { tip.hidden = true; return; }
-            text = round.title; at = x;
+            if (!viewWin) { tip.hidden = true; return; }
+            const nums = tickNums();
+            const idx = Math.round(bandLo + (x / r.width) * (bandHi - bandLo));
+            const t = nums[Math.max(0, Math.min(nums.length - 1, idx))];
+            text = roundStamp(t).replace(' ', ' · ');
+            if (!text) { tip.hidden = true; return; }
+            at = x;
         }
         tip.textContent = text;
         tip.hidden = false;
@@ -2225,6 +2440,27 @@ function wireTimelineLayers() {
         tip.style.left = Math.max(0, Math.min(r.width - w, at - w / 2)) + 'px';
     });
     wrap.addEventListener('mouseleave', () => { tip.hidden = true; });
+    // A click on (or within a few px of) a marker lands 2 s before that event,
+    // so you see it happen. Only a CLICK, never the mousedown: the press always
+    // goes to the slider, so a drag scrubs from anywhere. (Taking the mousedown
+    // made the match band unscrubbable - ~1,000 markers across it leave hardly
+    // a pixel that isn't within reach of one.)
+    let downX = null;
+    wrap.addEventListener('mousedown', e => { downX = e.button === 0 ? e.clientX : null; }, true);
+    wrap.addEventListener('click', e => {
+        if (downX == null || Math.abs(e.clientX - downX) > 3) return;   // that was a drag
+        downX = null;
+        if (e.target.closest('.seg-hl')) return;   // the locked player's mark seeks itself
+        const r = wrap.getBoundingClientRect();
+        const x = e.clientX - r.left;
+        let best = null, bestD = 6;
+        for (const s of timelineShown) {
+            const d = Math.abs(s.frac * r.width - x);
+            if (d < bestD) { bestD = d; best = s; }
+        }
+        if (!best) return;
+        seekToGlobalFrame(TimelineLogic.indexOfTick(tickNums(), best.tick - 2 * TICKRATE));
+    });
 }
 
 // ─── Canvas Scoreboard (round wins) ──────────────────────────────────────
@@ -2272,10 +2508,9 @@ function drawScoreboard(currentTick) {
     const centerY = y + H / 2;
 
     // Two mirrored columns, each with its side label centred over its own
-    // number. Every one of these six pieces used to be placed by its own
-    // hand-picked offset off a mixed textAlign - CT ended up 24px left of the
-    // number it belongs to while T was 6px right of its own, so the header did
-    // not line up with the score under it and the whole pill read as crooked.
+    // number, from one shared column offset - hand-picked offsets off a mixed
+    // textAlign leave the labels misaligned with the score under them and the
+    // whole pill reads as crooked.
     const COL = 34;                     // column centre, either side of the dash
     const drawSide = (cx, label, score, color) => {
         ctx.textAlign = 'center';

@@ -9,10 +9,9 @@ import (
 	webview "github.com/jchv/go-webview2"
 )
 
-// Window geometry, matching desktop.py's create_window(width=1440,
-// height=900, min_size=(640, 520)). 640x520 is not decoration: it is the
-// window the responsive layout is verified at (CLAUDE.md, "Layout is
-// responsive down to a quarter-window (~640px)"), so it is the smallest size
+// Window geometry: 1440x900, minimum 640x520. 640x520 is not decoration: it
+// is the window the responsive layout is verified at (a quarter-window,
+// ~640px), so it is the smallest size
 // the app is known to be usable at rather than the smallest it will draw.
 const (
 	windowWidth  = 1440
@@ -24,14 +23,12 @@ const (
 // pywebviewShim is the whole of settings.html's contract with the desktop
 // build, restated for this binding.
 //
-// pywebview injects window.pywebview.api.{pick_file,pick_folder} and fires
-// 'pywebviewready'; go-webview2's Bind() puts a bound function at a global
-// name of its own instead. Rather than edit templates/settings.html - which
-// would make the page's behaviour depend on which server delivered it, exactly
-// what GO_MIGRATION.md §2 rules out - the two bindings are given private names
-// and wrapped here into the shape the page already probes for. Both Bind's
-// generated function and pywebview's api method return a Promise, so
-// enablePathPickers' `.then(p => ...)` is unchanged.
+// The page probes for window.pywebview.api.{pick_file,pick_folder} and the
+// 'pywebviewready' event; go-webview2's Bind() puts a bound function at a
+// global name of its own instead. So the two bindings are given private
+// names and wrapped here into the shape the page probes for, and the page
+// behaves the same whichever server delivered it. Bind's generated function
+// returns a Promise, as enablePathPickers' `.then(p => ...)` expects.
 //
 // This runs as an Init() script, i.e. before any page script on every
 // navigation, so settings.html's synchronous `if (window.pywebview && ...)`
@@ -52,7 +49,7 @@ const pywebviewShim = `(function () {
 // out to be missing anyway, OpenWindow fails and Run falls back to the browser.
 func GUIBackendAvailable() bool { return true }
 
-// OpenWindow is open_window(): show `url` in a WebView2 window and block until
+// OpenWindow shows `url` in a WebView2 window and blocks until
 // it closes. It returns an error when no window could be made, for Run to fall
 // back on.
 func OpenWindow(url string, cfg *paths.Config, logger *log.Logger) (err error) {
@@ -84,11 +81,11 @@ func OpenWindow(url string, cfg *paths.Config, logger *log.Logger) (err error) {
 
 	w := webview.NewWithOptions(webview.WebViewOptions{
 		Debug: false,
-		// pywebview's private_mode=False + storage_path. WebView2 keeps
-		// localStorage under this folder, so the HUD scale and every other
-		// per-viewer preference survive an exit. Verified across two runs of
-		// the same binary during Phase 7; note that it only holds because the
-		// port is fixed, since localStorage is keyed by origin.
+		// A persistent profile: WebView2 keeps localStorage under this
+		// folder, so the HUD scale and every other per-viewer preference
+		// survive an exit. Verified across two runs of the same binary; it
+		// only holds because the port is fixed, since localStorage is keyed
+		// by origin.
 		DataPath:  filepath.Join(cfg.DataDir, "webview"),
 		AutoFocus: true,
 		WindowOptions: webview.WindowOptions{
@@ -104,11 +101,9 @@ func OpenWindow(url string, cfg *paths.Config, logger *log.Logger) (err error) {
 	defer w.Destroy()
 	w.SetSize(windowMinW, windowMinH, webview.HintMin)
 
-	// Downloads need no equivalent of pywebview's ALLOW_DOWNLOADS: pywebview
-	// defaults that to False and cancels the download, where WebView2's own
-	// default is to download. Verified in Phase 7 against a
-	// Content-Disposition: attachment response - the file landed in the user's
-	// Downloads folder with nothing set here.
+	// Downloads need no setting: WebView2's own default is to download.
+	// Verified against a Content-Disposition: attachment response - the file
+	// landed in the user's Downloads folder with nothing set here.
 	hwnd := uintptr(0)
 	if p := w.Window(); p != nil {
 		hwnd = uintptr(p)

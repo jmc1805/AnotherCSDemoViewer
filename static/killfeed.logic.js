@@ -10,8 +10,7 @@
  *     the one searched for is not pushed out by kills from other rounds;
  *   - holds longer: fully opaque for holdTicks + focusExtraTicks, then fades
  *     over the same span an ordinary row does.
- * Everything else behaves exactly as before - with no focused kill in view
- * the result is identical to the old newest-maxRows scan.
+ * With no focused kill in view the result is the plain newest-maxRows scan.
  */
 (function (root, factory) {
     if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -55,7 +54,7 @@
             picked = focused.concat(others);
         }
         // Input order, not tick order: two kills on one tick keep the order
-        // the caller gave them, exactly as the old scan-and-reverse did.
+        // the caller gave them.
         return picked.sort((a, b) => a - b).map(i => kills[i]);
     }
 

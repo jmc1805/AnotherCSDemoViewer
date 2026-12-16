@@ -21,6 +21,8 @@ const MomentHeat = (() => {
      *                            stay readable underneath, or the layer is
      *                            decoration rather than an overlay)
      * @param opts.mode          'heat' (default) | 'points'
+     * @param opts.shape         'hex' (default) hexagonal tiles | 'blob' the
+     *                            older additive soft blobs on a square grid
      * @param opts.color         hex hue for a single-layer draw. Omitted =>
      *                            the cold->hot ramp (one quantity). Set =>
      *                            MomentHeatLogic.shade, so several layers can
@@ -39,7 +41,9 @@ const MomentHeat = (() => {
             if (c) projected.push(c);
         });
         const cell = opts.cell || MomentHeatLogic.DEFAULT_CELL;
-        const binned = MomentHeatLogic.bin(projected, { cell: cell, w: w, h: h });
+        const blob = opts.shape === 'blob';
+        const binned = MomentHeatLogic.bin(projected,
+            { cell: cell, w: w, h: h, shape: blob ? 'square' : 'hex' });
         if (!binned.cells.length) return binned;
 
         const alpha = opts.alpha === undefined ? 0.62 : opts.alpha;
@@ -56,6 +60,25 @@ const MomentHeat = (() => {
                 ctx.beginPath();
                 ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
                 ctx.fill();
+            });
+        } else if (!blob) {
+            // Hex tiles: each one is exactly the area its count was taken
+            // over, so the map reads as a measurement rather than a glow.
+            // Tiles never overlap, so plain source-over is right here - and it
+            // keeps a dense tile from washing out the callout text beneath.
+            const lw = Math.max(0.5, cell / 26);
+            binned.cells.forEach(c => {
+                const t = MomentHeatLogic.intensity(c.n, binned.max);
+                const pts = MomentHeatLogic.hexCorners(c.x, c.y, cell);
+                ctx.beginPath();
+                ctx.moveTo(pts[0].x, pts[0].y);
+                for (let i = 1; i < 6; i++) ctx.lineTo(pts[i].x, pts[i].y);
+                ctx.closePath();
+                ctx.fillStyle = paint(t, alpha * (0.35 + 0.65 * t));
+                ctx.fill();
+                ctx.lineWidth = lw;
+                ctx.strokeStyle = paint(t, Math.min(1, alpha + 0.2));
+                ctx.stroke();
             });
         } else {
             // Additive soft blobs. 'lighter' is what makes overlapping cells

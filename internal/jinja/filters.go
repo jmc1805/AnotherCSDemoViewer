@@ -211,7 +211,7 @@ func urlQuote(s, safe string) string {
 // URLQuote exposes urllib.parse.quote(s, safe) for the web layer's url_for.
 func URLQuote(s, safe string) string { return urlQuote(s, safe) }
 
-// filterToJSON is Flask's tojson: the app's JSON provider (sorted keys,
+// filterToJSON is the tojson filter: pyval.FlaskTemplate JSON (sorted keys,
 // ensure_ascii, json.dumps' default separators) with <, >, & and ' turned
 // into \u escapes, marked safe.
 func filterToJSON(v any, _ []any, _ *pyval.Dict) (any, error) {

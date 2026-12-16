@@ -1,14 +1,11 @@
-// Package highlights is the Go destination for analysis/highlights.py,
-// per GO_MIGRATION.md's Phase 3: player highlight-reel detection
-// (multi-kills/aces, clutch wins, high-impact single kills), computed
+// Package highlights detects player highlight reels (multi-kills/aces,
+// clutch wins, high-impact single kills), computed
 // straight from the base match JSON (kills[]/rounds[]) - no dependency on
 // the Overwatch 2nd-pass extractor, so this works for every parsed match.
 //
 // Reuses internal/analysis/moments's Kill/Round/MatchData types and its
-// RoundLookup/RosterSideMap/SideAtRound functions directly - the same
-// cross-import analysis/highlights.py does
-// (`from .moments import round_lookup, roster_side_map, side_at_round`).
-// See moments.RosterSideMap's doc comment for why the roster comes from
+// RoundLookup/RosterSideMap/SideAtRound functions directly. See
+// moments.RosterSideMap's doc comment for why the roster comes from
 // there rather than from this round's kill events alone: a player who
 // neither killed nor died in a round is not the same as an absent
 // teammate, and counting them as absent invents clutches.
@@ -20,27 +17,25 @@ import (
 
 	"github.com/cs2viewer/demoinfocs/internal/analysis/clipwindow"
 	"github.com/cs2viewer/demoinfocs/internal/analysis/moments"
+	"github.com/cs2viewer/demoinfocs/internal/matchsummary"
 )
 
-// MultikillLabels matches analysis/highlights.py's MULTIKILL_LABELS.
+// MultikillLabels names a round's kill count.
 var MultikillLabels = map[int]string{2: "2K", 3: "3K", 4: "4K", 5: "ACE"}
 
-// MultikillMin: a 2K is a won duel plus its trade, not a highlight - see
-// analysis/highlights.py's own comment for the corpus measurement behind
-// this (446 of 619 multi-kill rows in a 17-match corpus were 2Ks).
+// MultikillMin: a 2K is a won duel plus its trade, not a highlight (446 of
+// 619 multi-kill rows in a 17-match corpus were 2Ks).
 const MultikillMin = 3
 
 var highlightTypeRank = map[string]int{"clutch": 0, "multikill": 1, "impact_kill": 2}
 
-// impactReasonRank: sub-ranking inside impact_kill, best first. Matches
-// analysis/highlights.py's IMPACT_REASON_RANK.
+// impactReasonRank: sub-ranking inside impact_kill, best first.
 var impactReasonRank = []string{"opening kill", "wallbang", "through smoke", "noscope", "while flashed"}
 
 // Highlight is one reel entry. Kills/Opponents/Reasons are meaningful only
-// on their own type (multikill/clutch/impact_kill respectively) - Python
-// simply never sets the other keys on a dict of a different type, which
-// omitempty reproduces here (unlike moments.Moment's Attrs, these fields
-// are genuinely inapplicable rather than a suppressed zero value).
+// on their own type (multikill/clutch/impact_kill respectively) and are
+// omitted on the others (unlike moments.Moment's Attrs, these fields are
+// genuinely inapplicable rather than a suppressed zero value).
 type Highlight struct {
 	Type      string   `json:"type"`
 	Round     int      `json:"round"`
@@ -56,7 +51,6 @@ type Highlight struct {
 }
 
 // highlightSortKey returns (rank, secondary, tick) - lower sorts first.
-// Matches analysis/highlights.py's highlight_sort_key().
 func highlightSortKey(h Highlight) (rank, secondary, tick int) {
 	tick = h.Tick
 	rank, ok := highlightTypeRank[h.Type]
@@ -101,9 +95,9 @@ func lessHighlight(a, b Highlight) bool {
 	return ta < tb
 }
 
-// Less reports whether a sorts before b under highlight_sort_key. Exported
-// in Phase 4 for the web layer's cross-match reel, which sorts by (match
-// epoch, match, this key) as app.py's player_highlights() does.
+// Less reports whether a sorts before b under highlightSortKey. Exported
+// for the web layer's cross-match reel, which sorts by (match epoch,
+// match, this key).
 func Less(a, b Highlight) bool { return lessHighlight(a, b) }
 
 func sortHighlights(hl []Highlight) {
@@ -145,12 +139,11 @@ func tickOr(p *int, def int) int {
 // roundRosters: (ct names, t names) alive at the start of round rnum,
 // taken from the match roster translated into this round's sides, with
 // this round's own kill participants unioned in as a degrade path.
-// Matches analysis/highlights.py's _round_rosters().
-func roundRosters(sideMap map[string]string, rnum int, rkills []moments.Kill) (ct, t map[string]bool) {
+func roundRosters(sideMap map[string]string, format matchsummary.Format, rnum int, rkills []moments.Kill) (ct, t map[string]bool) {
 	ct, t = map[string]bool{}, map[string]bool{}
 	rn := rnum
 	for name, firstHalf := range sideMap {
-		switch moments.SideAtRound(firstHalf, &rn) {
+		switch moments.SideAtRound(format, firstHalf, &rn) {
 		case "ct":
 			ct[name] = true
 		case "t":
@@ -196,9 +189,8 @@ func soleMember(m map[string]bool) string {
 }
 
 // ComputeMatchHighlights returns player_name's highlight moments for one
-// match, ordered by highlight_sort_key() - best moment first, not
-// chronologically. Matches analysis/highlights.py's
-// compute_match_highlights().
+// match, ordered by highlightSortKey - best moment first, not
+// chronologically.
 func ComputeMatchHighlights(matchData *moments.MatchData, playerName string) []Highlight {
 	rounds := matchData.Rounds
 	kills := matchData.Kills
@@ -216,6 +208,8 @@ func ComputeMatchHighlights(matchData *moments.MatchData, playerName string) []H
 	}
 
 	sideMap := moments.RosterSideMap(matchData, moments.RoundLookup(rounds))
+	format := moments.FormatOf(matchData)
+	rosterOf := moments.RosterByRound(matchData, moments.RoundLookup(rounds), sideMap)
 
 	killsByRound := map[int][]moments.Kill{}
 	var roundOrder []int
@@ -273,7 +267,7 @@ func ComputeMatchHighlights(matchData *moments.MatchData, playerName string) []H
 	// 1vX clutch wins, against the real remaining count.
 	for _, rnum := range roundOrder {
 		rkills := killsByRound[rnum]
-		aliveCT, aliveT := roundRosters(sideMap, rnum, rkills)
+		aliveCT, aliveT := roundRosters(rosterOf(rnum), format, rnum, rkills)
 		deadCT, deadT := map[string]bool{}, map[string]bool{}
 		winner := roundWinner[rnum]
 		var clutchPivotTick *int
@@ -376,8 +370,7 @@ func ComputeMatchHighlights(matchData *moments.MatchData, playerName string) []H
 }
 
 // ComputeAllMatchHighlights merges every named player's highlights into
-// one priority-ranked list (the match page's Highlights tab). Matches
-// analysis/highlights.py's compute_all_match_highlights().
+// one priority-ranked list (the match page's Highlights tab).
 func ComputeAllMatchHighlights(matchData *moments.MatchData, playerNames []string) []Highlight {
 	var out []Highlight
 	for _, name := range playerNames {

@@ -6,15 +6,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cs2viewer/demoinfocs/internal/analysis/killmodel"
 	"github.com/cs2viewer/demoinfocs/internal/analysis/weaponclass"
 	"github.com/cs2viewer/demoinfocs/internal/pymath"
 )
 
 // Window row column indices - MUST match windowColumns in
-// cmd/overwatch/main.go (confirmed identical as GO_MIGRATION.md's Phase 2
-// "concrete task" - both sides already agree: rel_tick=0, a_yaw=1,
-// a_pitch=2, a_speed=6, ang_to_victim=10, v_spotted=11, a_fired=12).
-// Matches analysis/features.py's COL_* constants.
+// cmd/overwatch/main.go (rel_tick=0, a_yaw=1, a_pitch=2, a_speed=6,
+// ang_to_victim=10, v_spotted=11, a_fired=12).
 const (
 	ColRel     = 0
 	ColYaw     = 1
@@ -32,36 +31,39 @@ const (
 	ReactionJoinTicks  = 64    // first sight -> first damage within 1s
 
 	// Minimum WEIGHTED denominator for the team-information features
-	// (occl_track_solo/_team, and the informed side of occl_info_lift). The
-	// same 2000 occl_track_rate uses, and a measurement rather than symmetry:
-	// on de_mirage_20260609_1306_mm every player carried 118-157k weighted
-	// unknowable frames and 23-41k informed ones (of 155-191k occluded), so
-	// the gate only ever removes a player with almost no occluded time.
-	// History: the retired occl_track_silent used the same gate after the
-	// silent subset turned out to be 81.7% of occluded frames, not a sliver.
+	// (occl_track_solo/_team, and the informed side of occl_info_lift) - the
+	// same 2000 occl_track_rate uses. In a typical match every player carries
+	// 118-157k weighted unknowable frames and 23-41k informed ones (of
+	// 155-191k occluded), so the gate only ever removes a player with almost
+	// no occluded time.
 	infoMinWeight = 2000.0
 
 	// followMinWeight: minimum weighted eligible pair-frames for occl_follow.
 	// Eligibility (a hidden enemy moving 10°+ across the view in half a
-	// second) is far rarer than being occluded at all: over 200 re-extracted
-	// player-matches (2026-09-26) the eligible weight was p10 49, median 201,
-	// p90 623, so 100 keeps most players while one followed stretch (~32
-	// frames) still cannot be the whole denominator.
+	// second) is far rarer than being occluded at all: over 200 player-matches
+	// the eligible weight was p10 49, median 201, p90 623, so 100 keeps most
+	// players while one followed stretch (~32 frames) still cannot be the
+	// whole denominator.
 	followMinWeight = 100.0
 )
 
-// Option 4: weapon class buckets for stratified baselines. Matches
-// analysis/features.py's SNIPER_WEAPONS / RIFLE_WEAPONS.
+// Weapon class buckets for stratified baselines. Keyed by the demoinfocs
+// DISPLAY names cmd/overwatch writes (Equipment.String()).
+//
+// Note "M4A1", not "M4A1-S": demoinfocs displays the M4A1-S as "M4A1" (its
+// econ name is weapon_m4a1_silencer, and weapon_m4a1 is the M4A4). Spelling
+// it "M4A1-S" silently drops about half of all CT rifle kills from
+// flick_rifle and settle_rifle; a test pins both sets to demoinfocs' names.
 var (
 	sniperWeapons = map[string]bool{"AWP": true, "SSG 08": true, "SCAR-20": true, "G3SG1": true}
 	rifleWeapons  = map[string]bool{
-		"AK-47": true, "M4A4": true, "M4A1-S": true, "FAMAS": true,
+		"AK-47": true, "M4A4": true, "M4A1": true, "FAMAS": true,
 		"Galil AR": true, "SG 553": true, "AUG": true,
 	}
 )
 
-// FeatureDef is one row of analysis/features.py's FEATURE_DEFS: (key,
-// label, group, suspicious direction "high"|"low", format, description).
+// FeatureDef describes one Overwatch feature column: key, label, group,
+// suspicious direction "high"|"low", display format and description.
 type FeatureDef struct {
 	Key       string
 	Label     string
@@ -71,9 +73,8 @@ type FeatureDef struct {
 	Desc      string
 }
 
-// FeatureDefs matches analysis/features.py's FEATURE_DEFS verbatim,
-// including every description string (shown on hover in match.html's
-// ow-feat-label tooltip) and declared suspicious direction.
+// FeatureDefs lists every feature column in display order. Desc is shown on
+// hover in match.html's ow-feat-label tooltip.
 var FeatureDefs = []FeatureDef{
 	{"hs_rate", "Headshot %", "incon", "high", "pct",
 		"Share of this player's kills that were headshots. Elevated when a player lands " +
@@ -131,7 +132,7 @@ var FeatureDefs = []FeatureDef{
 		"Median time the crosshair stays on a visible enemy per episode. Short time-on-target " +
 			"with high accuracy is one soft-aim reading, but a lock-on aimbot reads the other " +
 			"way (long), so this is context, not scored."},
-	// Option 1: round-by-round consistency. Context only: a toggler shows a
+	// Round-by-round consistency. Context only: a toggler shows a
 	// HIGH CV and an always-on assist a LOW one, so neither one-sided test is
 	// right, and per-round means over 1-3 kills are mostly kill-count noise.
 	{"round_flick_cv", "Flick consistency (CV)", "aim", "low", "raw",
@@ -191,9 +192,18 @@ var FeatureDefs = []FeatureDef{
 	{"blind_kill_rate", "Kills while flashed %", "info", "high", "pct",
 		"Share of kills the player landed while flashed themselves. Occasional flashed kills " +
 			"happen from muscle memory; a high rate is unusual."},
+
+	{"kill_model_rate", "Model-flagged kills %", "aim", "high", "pct",
+		"Share of gun kills a small model, trained on CS2CD (a public set of CS2 matches with " +
+			"VAC-confirmed, manually reviewed cheaters), rates as cheater-like from the 3.5 s " +
+			"before the kill: how the crosshair moved, settled and stopped, and how long the " +
+			"victim had been spotted. It sees no headshots, wallbangs or weapon choice - those " +
+			"have their own rows. The cut-off is set so about 10% of a clean player's kills " +
+			"cross it; like every row it is scored against same-rank players here, so it is " +
+			"evidence for review, never a verdict on its own."},
 }
 
-// FeatureIndex matches analysis/features.py's FEATURE_INDEX.
+// FeatureIndex is FeatureDefs keyed by Key.
 var FeatureIndex = func() map[string]FeatureDef {
 	m := make(map[string]FeatureDef, len(FeatureDefs))
 	for _, f := range FeatureDefs {
@@ -213,7 +223,15 @@ var FeatureIndex = func() map[string]FeatureDef {
 //   - tot_median: short time-on-target is one soft-aim reading, a lock-on
 //     aimbot the opposite one.
 //   - round_flick_cv, round_settle_cv: a toggler raises the CV, always-on
-//     assistance lowers it; CLAUDE.md recorded the contradiction unresolved.
+//     assistance lowers it, so neither direction is right on its own.
+//   - flick_speed, flick_rifle: on CS2CD's 545 cheater
+//     player-matches the per-kill flick is more extreme at BOTH ends - a
+//     fatter snap tail (q99 6.9 vs 5.3 °/tick) and four times the still
+//     kills (≤ 0.02 °/tick for the last 10 ticks: 7.3% vs 2.0%; locally
+//     5.7% vs 0.5%) - so a p90 sits between them and ranked cheaters BELOW
+//     clean players (AUC 0.47 / 0.47). The still kills are already scored
+//     through kill_model_rate (adding them as a column moved CV AUC 0.9300 →
+//     0.9307). flick_sniper stays scored: it separates (AUC 0.59).
 //
 // Until a two-sided or interaction test is built for them (and labelled data
 // exists to check it), they are context.
@@ -223,13 +241,34 @@ var FeatureIndex = func() map[string]FeatureDef {
 //
 //   - occl_placebo_ratio: occl_surprise_ratio scores the same frames against
 //     the same placebo prior, weighting each hit by its bits instead of
-//     counting it once, and the two measured r = 0.94 over 240 player-matches
-//     (2026-10-03). Scoring both would count one trait twice; the rate ratio
+//     counting it once, and the two correlate at r = 0.94 over 240
+//     player-matches. Scoring both would count one trait twice; the rate ratio
 //     stays visible because it is the easier of the two to read.
 var ContextOnly = map[string]bool{
 	"first_sight_div": true, "dumb_deaths": true, "tot_median": true,
 	"round_flick_cv": true, "round_settle_cv": true,
 	"occl_placebo_ratio": true,
+	"flick_speed": true, "flick_rifle": true,
+}
+
+// CountFeatures are the rates whose trials are close to independent, so a
+// beta-binomial can score the count itself (baselines.ScoreCount): a kill is
+// a headshot or not, an engagement's first hit is or is not. The store keeps
+// their trial count beside the value.
+//
+// Left out on purpose:
+//   - hits_moving: its trials are HITS, and the hits of one spray share one
+//     movement state - binomial noise over them would be far too small and
+//     every strafing spray would read as evidence.
+//   - occl_track_rate: its trials are frames, autocorrelated within a hold
+//     (the reason the team-information features bootstrap by round).
+//   - dumb_deaths: context only.
+var CountFeatures = map[string]bool{
+	"hs_rate": true, "first_bullet_hs": true,
+	"smoke_kill_rate": true, "wallbang_rate": true, "blind_kill_rate": true,
+	// kill_model_rate: one trial per gun kill. The model reads each kill's own
+	// window, so kills are as independent as hs_rate's are.
+	"kill_model_rate": true,
 }
 
 // nonGunWeapons are the demoinfocs display names (what cmd/overwatch writes
@@ -330,17 +369,17 @@ func GunDamage(raw *RawExtract) []RawDamage {
 // baselineOnlyKeys are the feature keys ComputeFeatures contributes to a
 // baseline store WITHOUT declaring a FeatureDefs column: the realistic-latency
 // twins of the tracking rates, baselined so they can be scored but never shown
-// as a column of their own (see CLAUDE.md's team-information model - the
-// realistic end is a range and a note, never a level).
+// as a column of their own (in the team-information model the realistic end
+// is shown as a range and a note, never as a level).
 var baselineOnlyKeys = []string{"occl_track_solo_real", "occl_track_team_real"}
 
 // BaselineKeys is every feature key this package may write into a
 // baselines.Store - FeatureDefs plus baselineOnlyKeys. It is what
 // internal/analysis/overwatch passes as its owned set to Store.UpdateMatch,
 // so that replacing one match's Overwatch samples cannot touch the utility
-// rating's samples for the same match. TestComputeFeaturesEmitsOnlyBaselineKeys
-// fails if a new feature is emitted without being listed here; the store is
-// shared, so an unlisted key is a sample that never gets replaced.
+// rating's samples for the same match. A new feature must be listed here:
+// the store is shared, so an unlisted key is a sample that never gets
+// replaced (a test fails on any emitted key missing from this list).
 var BaselineKeys = func() []string {
 	keys := make([]string, 0, len(FeatureDefs)+len(baselineOnlyKeys))
 	for _, f := range FeatureDefs {
@@ -350,11 +389,10 @@ var BaselineKeys = func() []string {
 	return keys
 }()
 
-// ── small math helpers, matching analysis/features.py's module-private fns ──
+// ── small math helpers ───────────────────────────────────────────────────
 
-// pctile is a linear-interpolation percentile - always sorts its own copy,
-// matching every FEATURE_STAT_FNS lambda's own `sorted(vs)` call. Matches
-// analysis/features.py's _pctile(). ok=false on an empty slice.
+// pctile is a linear-interpolation percentile over its own sorted copy of
+// vals (same formula as stats.percentile). ok=false on an empty slice.
 func pctile(vals []float64, q float64) (float64, bool) {
 	if len(vals) == 0 {
 		return 0, false
@@ -375,13 +413,13 @@ func pctile(vals []float64, q float64) (float64, bool) {
 }
 
 // corr is Pearson's r over paired samples; ok=false below 8 pairs or a
-// zero-variance side. Matches analysis/features.py's _corr().
+// zero-variance side.
 func corr(xs, ys []float64) (float64, bool) {
 	n := len(xs)
 	if n < 8 {
 		return 0, false
 	}
-	// Each sum is its own Python sum() (compensated - see internal/pymath).
+	// Each sum is compensated (internal/pymath), so the result is stable.
 	mx, my := pymath.Sum(xs)/float64(n), pymath.Sum(ys)/float64(n)
 	sq := func(vals []float64, m float64) float64 {
 		return pymath.SumFunc(vals, func(v float64) float64 { d := v - m; return d * d })
@@ -397,10 +435,9 @@ func corr(xs, ys []float64) (float64, bool) {
 	return pymath.Sum(dots) / (sx * sy), true
 }
 
-// wrapDeg matches analysis/features.py's _wrap_deg(): ((d+180) % 360) - 180,
-// using Python's always-non-negative modulo semantics (Go's math.Mod can
-// return a negative result for a negative dividend, which Python's % never
-// does).
+// wrapDeg wraps an angle difference into [-180, 180): ((d+180) mod 360) -
+// 180, with a floored (never negative) modulo - Go's math.Mod returns a
+// negative result for a negative dividend, hence pyMod.
 func wrapDeg(d float64) float64 {
 	return pyMod(d+180.0, 360.0) - 180.0
 }
@@ -414,8 +451,7 @@ func pyMod(a, b float64) float64 {
 }
 
 // cv is the coefficient of variation (population std / mean); ok=false
-// below 4 samples or a near-zero mean. Matches analysis/features.py's
-// _cv().
+// below 4 samples or a near-zero mean.
 func cv(vals []float64) (float64, bool) {
 	if len(vals) < 4 {
 		return 0, false
@@ -431,8 +467,8 @@ func cv(vals []float64) (float64, bool) {
 // streakBlockCounts partitions streak start-ticks into fixed-width tick
 // blocks and counts streaks per block - a genuine resampling unit for
 // bootstrapping occl_streaks (resampling the streak list itself to its own
-// length always returns a same-length list, a zero-width CI). Matches
-// analysis/features.py's _streak_block_counts(), blockTicks=1024.
+// length always returns a same-length list, a zero-width CI). Callers use
+// blockTicks=1024.
 func streakBlockCounts(streaks []RawOccStreak, blockTicks int) []int {
 	if len(streaks) == 0 {
 		return nil
@@ -462,19 +498,16 @@ func streakBlockCounts(streaks []RawOccStreak, blockTicks int) []int {
 	return counts
 }
 
-// ── FEATURE_STAT_FNS, split by the raw-value type each reducer consumes ──
+// ── Bootstrap reducers, split by the raw-value type each one consumes ────
 //
-// Python's FEATURE_STAT_FNS is one dict of duck-typed callables. Go has no
-// natural equivalent (a single map can't hold func([]float64)->float64,
-// func([][2]float64)->float64 and func([]int)->float64 entries under one
-// signature) - a real design departure, not a mechanical translation, of
-// the same kind GO_MIGRATION.md calls out for query.go's boolean engine.
-// Split into three maps by the FeatMeta.Kind each backs; overwatch.go's
-// bootstrap-CI dispatch picks the right one by (kind, key).
+// Each feature's point estimate is recomputed on resampled raw values to
+// get its confidence interval. The raw shapes differ ([]float64, (x, y)
+// pairs, block counts, per-round rows), so the reducers live in one map or
+// function per FeatMeta.Kind; overwatch.go's bootstrap-CI dispatch picks
+// the right one by (kind, key).
 
-// ContStatFns matches the 13 non-corr, non-count_blocks entries of
-// analysis/features.py's FEATURE_STAT_FNS - reducers over a raw []float64
-// sample list (feat_meta[...]["raw"] for "cont"-kind features).
+// ContStatFns are the reducers over a raw []float64 sample list
+// (FeatMeta.ContRaw of the KindCont features).
 var ContStatFns = map[string]func([]float64) (float64, bool){
 	"flick_speed":      func(vs []float64) (float64, bool) { return pctile(vs, 0.9) },
 	"flick_sniper":     func(vs []float64) (float64, bool) { return pctile(vs, 0.9) },
@@ -491,14 +524,14 @@ var ContStatFns = map[string]func([]float64) (float64, bool){
 	"round_settle_cv":  cv,
 }
 
-// meanStatFn is statistics.mean - the correctly rounded mean, not a float
-// running sum (see internal/pymath).
+// meanStatFn is the correctly rounded mean, not a float running sum (see
+// internal/pymath).
 func meanStatFn(vs []float64) (float64, bool) {
 	return pymath.Mean(vs)
 }
 
-// CorrStatFn matches FEATURE_STAT_FNS["pitch_corr"] - the only "corr"-kind
-// feature, a reducer over resampled (x, y) pairs.
+// CorrStatFn is pitch_corr's reducer (the only KindCorr feature), over
+// resampled (x, y) pairs.
 func CorrStatFn(pairs [][2]float64) (float64, bool) {
 	xs := make([]float64, len(pairs))
 	ys := make([]float64, len(pairs))
@@ -559,9 +592,8 @@ func roundLift(rows [][]float64) (float64, bool) {
 	return (ut / un) / (it / in), true
 }
 
-// BlockSumStatFn matches FEATURE_STAT_FNS["occl_streaks"] (Python's builtin
-// `sum`) - the only "count_blocks"-kind feature, a reducer over resampled
-// per-block streak counts.
+// BlockSumStatFn is occl_streaks' reducer (the only KindCountBlocks
+// feature): the sum of resampled per-block streak counts.
 func BlockSumStatFn(blocks []int) (float64, bool) {
 	sum := 0
 	for _, b := range blocks {
@@ -573,9 +605,8 @@ func BlockSumStatFn(blocks []int) (float64, bool) {
 // ── Window-derived per-kill metrics ──────────────────────────────────────
 
 // windowMetrics holds the flick/settle metrics for one kill window.
-// Smooth/Flips are pointers because Python's `smooth, flips = None, None`
-// stays None when fewer than 6 settle-eligible frames exist, independent
-// of whether the window qualified at all (len(pre) >= 8).
+// Smooth/Flips are nil when fewer than 6 settle-eligible frames exist,
+// independent of whether the window qualified at all (len(pre) >= 8).
 type windowMetrics struct {
 	Flick      float64
 	Smooth     *float64
@@ -583,22 +614,20 @@ type windowMetrics struct {
 	StepsYaw   []float64
 	StepsPitch []float64
 	// PitchPairs are (step, next step) pairs of ADJACENT pitch steps in this
-	// window - pitch_corr's input. Concatenating StepsPitch across windows
-	// and pairing neighbours, as the Python original did, paired the last
-	// step of one kill with the first of the next and bridged every gap.
+	// window - pitch_corr's input. Pairing neighbours of StepsPitch
+	// concatenated across windows would pair the last step of one kill with
+	// the first of the next and bridge every gap.
 	PitchPairs [][2]float64
 }
 
 // windowRow is one row of a RawWindow.Rows entry, indexed by the Col*
-// constants above - trusts well-formed input (a short row panics, same as
-// Python's `row[COL_X]` raising IndexError on malformed data) rather than
-// bounds-checking every access, matching this package's leaf-module,
-// no-defensive-guards convention elsewhere in the port.
+// constants above. Input is trusted to be well-formed (cmd/overwatch writes
+// fixed-width rows): a short row panics rather than every access being
+// bounds-checked.
 type windowRow = []float64
 
 // computeWindowMetrics returns nil when the window doesn't qualify (fewer
-// than 8 pre-kill frames in [-30, 0]). Matches analysis/features.py's
-// _window_metrics().
+// than 8 pre-kill frames in [-30, 0]).
 func computeWindowMetrics(rows [][]float64) *windowMetrics {
 	pre := make([]windowRow, 0, len(rows))
 	for _, r := range rows {
@@ -688,10 +717,9 @@ func computeWindowMetrics(rows [][]float64) *windowMetrics {
 		PitchPairs: pitchPairs}
 }
 
-// ── feat_meta ─────────────────────────────────────────────────────────────
+// ── FeatMeta ──────────────────────────────────────────────────────────────
 
-// FeatMetaKind mirrors the "kind" tag in analysis/features.py's feat_meta
-// entries, saying which raw shape backs a feature's point estimate and
+// FeatMetaKind says which raw shape backs a feature's point estimate and
 // which reducer (if any) replicates it during bootstrapping.
 type FeatMetaKind string
 
@@ -706,8 +734,7 @@ const (
 // FeatMeta is one feature's sample size and underlying raw values/counts,
 // used by internal/analysis/overwatch to attach confidence intervals. A
 // feature missing from a player's FeatMeta map has no CI (e.g. it wasn't
-// computed for that player at all). Matches analysis/features.py's
-// feat_meta[steamid][feature] entries.
+// computed for that player at all).
 type FeatMeta struct {
 	Kind FeatMetaKind
 	N    int
@@ -730,10 +757,20 @@ type FeatMeta struct {
 
 // Extras carries the per-kill flick values used for moment ranking in
 // internal/analysis/overwatch (the per-match flick-p95 threshold and each
-// flagged kill's own flick value). Matches analysis/features.py's
-// extras[steamid]["kill_flicks"].
+// flagged kill's own flick value).
 type Extras struct {
 	KillFlicks []KillFlick
+	// KillModel: each gun kill's kill-model probability, for the "model"
+	// reason on a reviewable kill moment. Empty when no model is loaded.
+	KillModel []KillModelScore
+}
+
+// KillModelScore is one kill's probability from internal/analysis/killmodel,
+// and whether it reached that model's threshold (counted in kill_model_rate).
+type KillModelScore struct {
+	KillIdx int
+	Prob    float64
+	Flagged bool
 }
 
 // KillFlick is one (kill index into RawExtract.Kills, flick speed) pair.
@@ -744,10 +781,11 @@ type KillFlick struct {
 
 // ── Main entry ────────────────────────────────────────────────────────────
 
-// ComputeFeatures matches analysis/features.py's compute_features().
-// feats = {steamid: {feature: value}} (feats[pid]["n_kills"] is always
-// present as a plain count); extras = per-player kill metrics for moment
-// ranking; featMeta = {steamid: {feature: FeatMeta}}.
+// ComputeFeatures computes every Overwatch feature for every player of one
+// extracted match. feats = {steamid: {feature: value}}
+// (feats[pid]["n_kills"] is always present as a plain count); extras =
+// per-player kill metrics for moment ranking; featMeta = {steamid:
+// {feature: FeatMeta}}.
 func ComputeFeatures(raw *RawExtract) (feats map[string]map[string]float64, extras map[string]*Extras, featMeta map[string]map[string]FeatMeta) {
 	players := make(map[string]bool, len(raw.Players))
 	for _, p := range raw.Players {
@@ -896,9 +934,8 @@ func ComputeFeatures(raw *RawExtract) (feats map[string]map[string]float64, extr
 	// ── Window-derived aim mechanics ──
 	wmByP := map[string][]*windowMetrics{}
 	wmByPByRound := map[string]map[int][]*windowMetrics{}
-	// wmRoundOrder is each player's rounds in first-seen order - Python
-	// iterates rnd_map.values() in insertion order, and the order of the
-	// per-round means reaches _cv's float sums (and the bootstrap's raw
+	// wmRoundOrder is each player's rounds in first-seen order. The order of
+	// the per-round means reaches cv's float sums (and the bootstrap's raw
 	// list), where a Go map's random order would make the result drift.
 	wmRoundOrder := map[string][]int{}
 	wmByPByClass := map[string]map[string][]*windowMetrics{}
@@ -990,7 +1027,7 @@ func ComputeFeatures(raw *RawExtract) (feats map[string]map[string]float64, extr
 		}
 	}
 
-	// Option 1: round-by-round variance.
+	// Round-by-round variance.
 	for pid := range players {
 		rndMap := wmByPByRound[pid]
 		var rndFlickMeans, rndSmoothMeans []float64
@@ -1021,7 +1058,7 @@ func ComputeFeatures(raw *RawExtract) (feats map[string]map[string]float64, extr
 		}
 	}
 
-	// Option 4: weapon-stratified flick + settle.
+	// Weapon-stratified flick + settle.
 	for pid := range players {
 		for _, wclass := range []string{"sniper", "rifle"} {
 			ms := wmByPByClass[pid][wclass]
@@ -1044,6 +1081,35 @@ func ComputeFeatures(raw *RawExtract) (feats map[string]map[string]float64, extr
 				feats[pid]["settle_"+wclass] = mv
 				featMeta[pid]["settle_"+wclass] = FeatMeta{Kind: KindCont, N: len(smooths), ContRaw: append([]float64(nil), smooths...)}
 			}
+		}
+	}
+
+	// ── Kill model (internal/analysis/killmodel) ──
+	// No model (or one trained on other feature names) = no opinion, never a
+	// guess: the row is simply absent, like any feature without enough data.
+	if km, err := killmodel.Default(KillVectorNames); err == nil {
+		succ, trials := map[string]int{}, map[string]int{}
+		for _, kv := range KillVectors(raw) {
+			if !players[kv.AttackerID] {
+				continue
+			}
+			ensure(kv.AttackerID)
+			p := km.Prob(kv.X)
+			flagged := p >= km.Threshold
+			trials[kv.AttackerID]++
+			if flagged {
+				succ[kv.AttackerID]++
+			}
+			extras[kv.AttackerID].KillModel = append(extras[kv.AttackerID].KillModel,
+				KillModelScore{KillIdx: kv.KillIdx, Prob: p, Flagged: flagged})
+		}
+		for pid := range players {
+			n := trials[pid]
+			if n == 0 {
+				continue
+			}
+			feats[pid]["kill_model_rate"] = 100.0 * float64(succ[pid]) / float64(n)
+			featMeta[pid]["kill_model_rate"] = FeatMeta{Kind: KindProp, N: n, PropSucc: succ[pid], PropTrials: n}
 		}
 	}
 
@@ -1144,49 +1210,45 @@ func countTrue(bs []bool) int {
 
 // ── Timing metrics + spotted-shot accuracy - player-page metrics ─────────
 // Deliberately separate from ComputeFeatures above: no rank-banded
-// baseline, no confidence intervals, no anti-cheat percentile framing - see
-// analysis/features.py's module docstring for the full a_fired-vs-shots[]
-// rationale (a_fired is only known for the LIVE frame, so a kill window's
-// reconstructed pre-kill portion always reads a_fired back as a hardcoded
-// 0 - confirmed against the real corpus - so ComputeTimingFeatures cross-
-// references the match's own shots[] by tick instead).
+// baseline, no confidence intervals, no anti-cheat percentile framing.
+// a_fired is only known for the LIVE frame, so a kill window's
+// reconstructed pre-kill portion always reads a_fired back as 0;
+// ComputeTimingFeatures therefore cross-references the match's own shots[]
+// by tick instead.
 
 // MinTimingSamples: a couple of kills is noise, not a measurement.
 const MinTimingSamples = 5
 
 // gunClasses excludes grenades/knife/bomb/etc. - weaponclass.Class() values
-// worth calling "accuracy". Matches analysis/features.py's _GUN_CLASSES.
+// worth calling "accuracy".
 var gunClasses = map[string]bool{
 	"rifle": true, "sniper": true, "smg": true, "pistol": true, "shotgun": true, "lmg": true,
 }
 
-// TimingValue is a median-plus-sample-size pair, matching
-// analysis/features.py's {"value", "n"} timing entries.
+// TimingValue is a median-plus-sample-size pair.
 type TimingValue struct {
 	Value float64
 	N     int
 }
 
-// TimingResult matches analysis/features.py's compute_timing_features()
-// per-player output shape. TimeToKill/Shoot/Damage are nil below
-// MinTimingSamples - "not enough data" and "instant" must never look the
-// same.
+// TimingResult is one player's timing metrics. TimeToKill/Shoot/Damage are
+// nil below MinTimingSamples - "not enough data" and "instant" must never
+// look the same.
 type TimingResult struct {
 	TimeToKill   *TimingValue
 	TimeToShoot  *TimingValue
 	TimeToDamage *TimingValue
 	SpottedAcc   map[string]TimingValue
-	// SpottedAccOrder is SpottedAcc's keys in Python's dict insertion order
-	// (the order each weapon class was first seen in this player's shots).
-	// The player page iterates spotted_acc.items(), so the order is visible
-	// output - added in Phase 4, when the page began rendering from Go.
+	// SpottedAccOrder is SpottedAcc's keys in the order each weapon class
+	// was first seen in this player's shots. The player page lists them in
+	// this order.
 	SpottedAccOrder []string
 }
 
-// ComputeTimingFeatures matches analysis/features.py's
-// compute_timing_features(). shots is this match's own shots[] (see
-// package doc); nil simply skips time_to_shoot/spotted_acc rather than
-// erroring. Returns medians in SECONDS (spotted_acc in %).
+// ComputeTimingFeatures computes the player-page timing metrics. shots is
+// this match's own shots[] (see above); nil simply skips
+// time_to_shoot/spotted_acc rather than erroring. Returns medians in
+// SECONDS (spotted_acc in %).
 func ComputeTimingFeatures(raw *RawExtract, shots []ShotInput) map[string]TimingResult {
 	tickrate := raw.Tickrate
 	if tickrate == 0 {
@@ -1381,15 +1443,8 @@ func abs(n int) int {
 	return n
 }
 
-// roundTo mimics Python's round(x, places) - see internal/stats.RoundTo's
-// doc for the round-half-to-even rationale (this package intentionally
-// doesn't import internal/stats, to stay a dependency-free leaf the way
-// analysis/features.py depends on nothing but stdlib + analysis.moments;
-// duplicated rather than shared, same tradeoff internal/stats.go's own
-// _percentile makes against analysis/features.py's _pctile).
-//
-// Exact since Phase 4 - see internal/stats.RoundTo for why the old
-// scale/round/unscale version was replaced.
+// roundTo is internal/stats.RoundTo (exact decimal rounding, ties to even;
+// see its doc), duplicated so this package does not import internal/stats.
 func roundTo(x float64, places int) float64 {
 	if math.IsNaN(x) || math.IsInf(x, 0) {
 		return x
@@ -1402,7 +1457,7 @@ func roundTo(x float64, places int) float64 {
 }
 
 // infoFeatures computes the team-information features from one player's
-// raw accounting (cmd/overwatch/teaminfo.go, OVERWATCH_TEAM_INFO_PLAN.md):
+// raw accounting (cmd/overwatch/teaminfo.go):
 //
 //	occl_track_solo / _team   weighted uninformed tracking rate, generous
 //	                          latency - the values scoring and flags use
@@ -1479,9 +1534,9 @@ func infoFeatures(pid string, o RawOcclusion, feats map[string]map[string]float6
 // the Overwatch level counts evidence per TRAIT rather than per column: a
 // player whose flicks are fast is fast in the overall, rifle and sniper flick
 // columns at once, and that is one observation, not three. Declared by
-// meaning, then CORRECTED against the correlations measured from the baseline
-// population (tools/featurecorr, direction-adjusted r, 23 matches / 230
-// player-matches, 2026-09-18). Four declared groupings did not survive:
+// meaning, then corrected against the correlations measured in the baseline
+// population (direction-adjusted r, 230 player-matches from 23 matches).
+// Four declared groupings did not survive:
 //
 //   - first_sight_div / reaction_ms      r = -0.16  -> sight_div, reaction
 //   - round_flick_cv / round_settle_cv   r = -0.08  -> flick_cv, settle_cv
@@ -1489,7 +1544,7 @@ func infoFeatures(pid string, o RawOcclusion, feats map[string]map[string]float6
 //   - occl_info_lift vs tracking rates   r = -0.08..+0.14 -> info_lift: a
 //     genuinely independent piece of evidence, not a fourth tracking column
 //
-// What stayed together measured: the three tracking rates r = 0.93-0.95 and
+// What stayed together: the three tracking rates r = 0.93-0.95 and
 // streaks 0.33-0.57 with them; settle_smooth / settle_rifle / missing_badness
 // 0.59-0.70; hs_rate / first_bullet_hs 0.56; flicks 0.21-0.46 (sniper pairs on
 // only 37-55 samples). Every FeatureDef must have a family - a test enforces
@@ -1511,14 +1566,17 @@ var FeatureFamily = map[string]string{
 	"occl_info_lift": "info_lift",
 	// Declared apart from "occlusion" by meaning - following a MOVING enemy and
 	// beating a placebo are different questions from sitting in a cone - and
-	// measured apart (20 re-extracted matches, 2026-09-26): placebo vs the
-	// tracking rates r = 0.31, follow vs everything |r| <= 0.15.
+	// measured apart (20 matches): placebo vs the tracking rates r = 0.31,
+	// follow vs everything |r| <= 0.15.
 	"occl_follow":        "follow",
 	"occl_placebo_ratio": "placebo",
-	// The bits refinement of the placebo ratio: r = 0.94 with it measured, so
-	// the same family, and the ratio itself is context-only now.
+	// The bits refinement of the placebo ratio: r = 0.94 with it, so the same
+	// family, and the ratio itself is context-only.
 	"occl_surprise_ratio": "placebo",
 	"smoke_kill_rate":     "smoke",
 	"wallbang_rate":       "wallbang",
 	"blind_kill_rate":     "blind",
+	// Its own family: its correlation with flick/settle and the tracking
+	// rates has not been measured yet.
+	"kill_model_rate": "kill_model",
 }

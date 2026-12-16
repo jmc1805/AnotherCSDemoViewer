@@ -9,9 +9,8 @@ func nullIfEmpty(s string) any {
 	return s
 }
 
-// MarshalJSON writes every key _f() creates, None included - Python's
-// field_registry() copies the whole dict, so an entry with no help text
-// still carries "help": null.
+// MarshalJSON writes every key, empty ones as null - an entry with no help
+// text still carries "help": null.
 func (f FieldInfo) MarshalJSON() ([]byte, error) {
 	var values any
 	if f.Values != nil {
@@ -27,9 +26,8 @@ func (f FieldInfo) MarshalJSON() ([]byte, error) {
 	}{f.Label, f.Type, f.Group, values, nullIfEmpty(f.RequiresCap), nullIfEmpty(f.Help)})
 }
 
-// MarshalJSON writes the subject/opponent fields as null when empty -
-// Python's None, which internal/analysis/moments holds as "" (see that
-// package's json.go for how the fields were identified).
+// MarshalJSON writes the subject/opponent fields as null when empty
+// (internal/analysis/moments holds "no value" as "", see its json.go).
 func (r PublicRow) MarshalJSON() ([]byte, error) {
 	type plain PublicRow
 	return pyval.Marshal(struct {

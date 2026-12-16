@@ -15,7 +15,7 @@
     // Competitive / Wingman skill-group names, indexed by rank so index 0 is
     // the "Unranked" placeholder and rank n sits at index n. Mirrored
     // server-side by internal/matchsummary's CompRankNames; the two are
-    // duplicated because the browser cannot import Python, and
+    // duplicated because the browser cannot import Go, and
     // test/matchhero.logic.test.mjs asserts they still agree.
     const CS_SKILL_GROUPS = ['Unranked','Silver I','Silver II','Silver III','Silver IV',
         'Silver Elite','Silver Elite Master','Gold Nova I','Gold Nova II','Gold Nova III',
@@ -48,7 +48,7 @@
         return '';
     }
 
-    // Average match rank across ranked players - mirrors match_summary.avg_rank():
+    // Average match rank across ranked players - mirrors matchsummary.AvgRank:
     // average within the dominant rank type, format accordingly. Returns
     // {rankType, avg, roundAvg, label, n} or null when no player is ranked.
     function computeAvgRank(ranks) {
@@ -110,10 +110,10 @@
     }
 
     // ── Mode label ────────────────────────────────────────────────────────
-    // Browser twin of match_summary.premier_ranks_present() / mode_label().
-    // Keep the two in step: the dashboard labels a match server-side from the
-    // summary index, every other page labels it here, and one saying PREM
-    // while the other says MM is exactly the bug this replaced.
+    // Browser twin of matchsummary.PremierRanksPresent / ModeLabel. Keep the
+    // two in step: the dashboard labels a match server-side from the summary
+    // index, every other page labels it here, and one saying PREM while the
+    // other says MM is a visible bug.
     const PREMIER_RANK_TYPE = 11;   // 12 = Competitive, 7 = Wingman
 
     function premierRanksPresent(ranks) {

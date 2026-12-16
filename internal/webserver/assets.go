@@ -2,7 +2,9 @@ package webserver
 
 import (
 	"bufio"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/cs2viewer/demoinfocs/internal/assets"
 	"github.com/cs2viewer/demoinfocs/internal/cliprecord"
@@ -19,8 +22,8 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/pyval"
 )
 
-// UI asset extraction, map zone extraction and the manual icon import -
-// app.py's Settings-page jobs, backed by internal/assets (Phase 5).
+// UI asset extraction, map zone extraction and the manual icon import - the
+// Settings-page jobs, backed by internal/assets.
 
 const assetLogLines = 400 // tail kept per job; the extractor is chatty per file
 
@@ -68,13 +71,13 @@ func (reg *logJobRegistry) update(id string, f func(j *logJob)) {
 	f(reg.jobs[id])
 }
 
-// start registers a pending job unless one is already running (app.py
-// checks for state 'running' only).
+// start registers a pending job unless one is already running (only state
+// "running" blocks).
 func (reg *logJobRegistry) start(resultKey string) (string, bool) {
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	for _, j := range reg.jobs {
-		if j.state == "running" {
+		if j.state == "running" || j.state == "pending" {
 			return "", false
 		}
 	}
@@ -102,7 +105,7 @@ func (s *Server) handleJobStatus(reg *logJobRegistry) func(http.ResponseWriter, 
 
 // ── UI asset extraction ──────────────────────────────────────────────────
 
-// assetScriptArgv is _asset_script_argv(): the extractor for this platform
+// assetScriptArgv is the extractor for this platform
 // (the .bat is only a wrapper around the .ps1), with kinds filtered against
 // the known set here too so caller text never reaches a command line.
 func (s *Server) assetScriptArgv(kinds []string) []string {
@@ -110,9 +113,9 @@ func (s *Server) assetScriptArgv(kinds []string) []string {
 	var argv []string
 	if isWindows {
 		argv = []string{"powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-			filepath.Join(root, "tools", "extract_ui_assets.ps1")}
+			filepath.Join(root, "tools", "assets", "extract_ui_assets.ps1")}
 	} else {
-		argv = []string{"bash", filepath.Join(root, "tools", "extract_ui_assets.sh")}
+		argv = []string{"bash", filepath.Join(root, "tools", "assets", "extract_ui_assets.sh")}
 	}
 	for _, k := range kinds {
 		if isKnownKind(k) {
@@ -131,8 +134,8 @@ func isKnownKind(k string) bool {
 	return false
 }
 
-// splitUniversalLines is a bufio.SplitFunc with Python's universal newlines
-// (text-mode Popen): "\n", "\r\n" and a lone "\r" all end a line.
+// splitUniversalLines is a bufio.SplitFunc with universal newlines: "\n",
+// "\r\n" and a lone "\r" all end a line.
 func splitUniversalLines(data []byte, atEOF bool) (int, []byte, error) {
 	for i, b := range data {
 		switch b {
@@ -157,8 +160,11 @@ func splitUniversalLines(data []byte, atEOF bool) (int, []byte, error) {
 	return 0, nil, nil
 }
 
-// assetWorker is _asset_worker(): run the extractor (argv nil = index only),
-// streaming its output into the log tail, then tint + index in-process.
+// assetScriptTimeout bounds the UI-asset extraction script.
+const assetScriptTimeout = time.Hour
+
+// assetWorker runs the extractor (argv nil = index only), streaming its
+// output into the log tail, then tints + indexes in-process.
 func (s *Server) assetWorker(id string, argv []string) {
 	reg := s.assetJobs
 	defer s.recoverTo("asset extraction", func(msg string) {
@@ -166,7 +172,12 @@ func (s *Server) assetWorker(id string, argv []string) {
 	})
 	reg.update(id, func(j *logJob) { j.state, j.message = "running", "Starting…" })
 	if argv != nil {
-		cmd := exec.Command(argv[0], argv[1:]...)
+		ctx, cancel := context.WithTimeout(s.baseCtx, assetScriptTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		// The script's children (the CLI) can keep the pipe open after it is
+		// killed; WaitDelay stops Wait from waiting on them.
+		cmd.WaitDelay = 10 * time.Second
 		cmd.Dir = s.cfg.BundleRoot
 		// The scripts find their settings and output dir through these, not
 		// through their own position - the read-only bundle when frozen - and
@@ -191,6 +202,12 @@ func (s *Server) assetWorker(id string, argv []string) {
 			}
 		}
 		_, _ = io.Copy(io.Discard, pr)
+		if ctx.Err() != nil {
+			reg.update(id, func(j *logJob) {
+				j.state, j.err = "error", "Extraction timed out after "+assetScriptTimeout.String()
+			})
+			return
+		}
 		if code := cmd.ProcessState.ExitCode(); code != 0 {
 			reg.update(id, func(j *logJob) {
 				tail := j.log
@@ -275,6 +292,12 @@ func (s *Server) zoneWorker(id string, mapNames []string) {
 	})
 	reg.update(id, func(j *logJob) { j.state, j.message = "running", "Starting…" })
 	ok, msg, _ := assets.RunZones(s.cfg, mapNames, func(line string) { reg.logLine(id, line) })
+	// New zone files change callouts and zone visits: reload them and let the
+	// moments corpus rebuild (per-match caches compare against zone mtimes).
+	s.zones.Reset()
+	s.momentsMu.Lock()
+	s.momentsCache.valid = false
+	s.momentsMu.Unlock()
 	inventory := s.zonesInventory()
 	reg.update(id, func(j *logJob) {
 		if ok {
@@ -322,9 +345,9 @@ type uploadedFile struct {
 	data []byte
 }
 
-// readImportForm reads request.files.getlist('files') and
-// request.form.get('kind'). A part is a file when its Content-Disposition
-// carries a filename parameter at all (werkzeug's rule), and the filename is
+// readImportForm reads the "files" parts and the "kind" field. A part is a
+// file when its Content-Disposition carries a filename parameter at all,
+// and the filename is
 // kept whole: multipart.Part.FileName() would strip the directories, and a
 // loose upload's name is routed by them.
 func readImportForm(r *http.Request) ([]uploadedFile, string, bool, error) {
@@ -365,8 +388,17 @@ func readImportForm(r *http.Request) ([]uploadedFile, string, bool, error) {
 // POST /settings/import-assets - a .zip of an extracted assets tree or loose
 // images, copied in and indexed synchronously.
 func (s *Server) handleImportAssets(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	// Every part is read into memory, so bound the whole form: the import
+	// limit itself plus a little room for the multipart framing.
+	r.Body = http.MaxBytesReader(w, r.Body, assets.MaxTotalBytes+1<<20)
 	uploads, kind, _, err := readImportForm(r)
 	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			s.jsonError(w, http.StatusRequestEntityTooLarge,
+				fmt.Sprintf("The upload is larger than the %d MB import limit.", assets.MaxTotalBytes/(1024*1024)))
+			return
+		}
 		writeHTMLError(w, http.StatusBadRequest, badRequestBody)
 		return
 	}

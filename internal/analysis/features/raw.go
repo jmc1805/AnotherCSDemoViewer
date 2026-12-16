@@ -1,6 +1,6 @@
-// Package features is the Go destination for analysis/features.py, per
-// GO_MIGRATION.md's Phase 2: Tier-1 statistical features per player,
-// computed from overwatch_raw JSON (cmd/overwatch's output).
+// Package features computes the Overwatch Tier-1 statistical features per
+// player from overwatch_raw JSON (cmd/overwatch's output), plus the
+// player-page timing metrics and the kill model's per-kill vectors.
 //
 // Feature groups:
 //
@@ -13,11 +13,9 @@
 package features
 
 // This file mirrors the JSON shape cmd/overwatch/main.go's Output struct
-// writes (overwatch_raw/<match>.json.br) - a fresh decode type rather than
+// writes (overwatch_raw/<match>.json.br) - its own decode types rather than
 // importing cmd/overwatch (an internal package importing a cmd package is
-// not the Go dependency direction), matching how analysis/overwatch.py
-// reads the same file as a plain dict independent of cmd/overwatch's own
-// Go types.
+// not the Go dependency direction). Keep the two in step.
 
 // RawPlayer is one overwatch_raw players[] entry.
 type RawPlayer struct {
@@ -165,7 +163,7 @@ type RawFirstSight struct {
 }
 
 // RawExtract is the full overwatch_raw/<match>.json document, as produced
-// by cmd/overwatch. Matches analysis/features.py's `raw` parameter shape.
+// by cmd/overwatch.
 type RawExtract struct {
 	Tickrate    float64                 `json:"tickrate"`
 	Players     []RawPlayer             `json:"players"`
@@ -178,10 +176,9 @@ type RawExtract struct {
 }
 
 // ShotInput is the subset of the main match JSON's shots[] entry that
-// compute_timing_features() needs - passed in separately by the caller
-// (from the already-cached .slim.json, per this file's module docstring in
-// the Python source), never read from RawExtract. Tick is a pointer to
-// preserve "s.get('tick') is not None" - see ComputeTimingFeatures.
+// ComputeTimingFeatures needs - passed in by the caller (from the cached
+// .slim.json), never read from RawExtract. Tick is a pointer because a
+// shot without a tick is skipped, which is not the same as tick 0.
 type ShotInput struct {
 	Tick       *int   `json:"tick,omitempty"`
 	PlayerName string `json:"player_name,omitempty"`

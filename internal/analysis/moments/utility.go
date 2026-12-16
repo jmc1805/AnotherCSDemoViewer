@@ -5,12 +5,12 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/cs2viewer/demoinfocs/internal/matchsummary"
 	"github.com/cs2viewer/demoinfocs/internal/pymath"
 )
 
 // utilTick returns the event's own tick field (flashes[]/he[] use "tick",
-// smokes[]/infernos[] use "start_tick") - matches emit()'s tick_key
-// parameter in analysis/moments.py's _util_moments().
+// smokes[]/infernos[] use "start_tick", selected by useStart).
 func utilTick(ev UtilEvent, useStart bool) *int {
 	if useStart {
 		return ev.StartTick
@@ -19,9 +19,9 @@ func utilTick(ev UtilEvent, useStart bool) *int {
 }
 
 // utilMoments: every thrown smoke/molotov/flash/HE, with its effect
-// joined in from blind[] and damage[]. Matches analysis/moments.py's
-// _util_moments().
+// joined in from blind[] and damage[].
 func utilMoments(data *MatchData, lookup RoundLookupFn, roundByNum map[int]*RoundRow, sideMap map[string]string) []*Moment {
+	format := FormatOf(data)
 	emit := func(kind string, ev UtilEvent, useStart bool) *Moment {
 		tick := utilTick(ev, useStart)
 		rn := roundNumOf(ev.RoundNum, tick, lookup)
@@ -35,7 +35,7 @@ func utilMoments(data *MatchData, lookup RoundLookupFn, roundByNum map[int]*Roun
 		}
 		thrower := ev.ThrowerName
 		fh := sideMap[thrower]
-		side := SideAtRound(fh, rn)
+		side := SideAtRound(format, fh, rn)
 		team := teamOf(fh)
 		freezeEnd := rd.FreezeEnd
 		if freezeEnd == nil {
@@ -138,7 +138,8 @@ func momentTick(m *Moment) int {
 	return *m.Tick
 }
 
-// joinFlashEffect matches analysis/moments.py's _join_flash_effect().
+// joinFlashEffect stamps each flash row with the enemies and teammates it
+// blinded, joined from blind[] by thrower and tick (flashJoinTicks).
 func joinFlashEffect(momentsList []*Moment, blind []Blind, sideMap map[string]string) {
 	var flashes []*Moment
 	for _, m := range momentsList {
@@ -200,7 +201,8 @@ func joinFlashEffect(momentsList []*Moment, blind []Blind, sideMap map[string]st
 	}
 }
 
-// joinHeEffect matches analysis/moments.py's _join_he_effect().
+// joinHeEffect stamps each HE row with the damage it dealt, joined from
+// damage[] by thrower and tick (heJoinTicks).
 func joinHeEffect(momentsList []*Moment, damage []Damage) {
 	var hes []*Moment
 	for _, m := range momentsList {
@@ -296,8 +298,7 @@ func asFloat(v any) float64 {
 	return 0
 }
 
-// supportLink: a flash that directly enabled a teammate's kill. Matches
-// analysis/moments.py's _support_links() entry shape.
+// supportLink: a flash that directly enabled a teammate's kill.
 type supportLink struct {
 	kill          Kill
 	flasher       string
@@ -309,7 +310,8 @@ type supportLink struct {
 	lead          float64
 }
 
-// supportLinks matches analysis/moments.py's _support_links().
+// supportLinks finds every blind of an enemy, by a teammate of the killer,
+// in the SupportWindowTicks before that enemy's death.
 func supportLinks(data *MatchData, kills []Kill, sideMap map[string]string) []supportLink {
 	var blind []Blind
 	for _, b := range data.Blind {
@@ -362,8 +364,8 @@ func supportLinks(data *MatchData, kills []Kill, sideMap map[string]string) []su
 }
 
 // supportMoments: one row per flash that converted, from the flasher's
-// point of view. Matches analysis/moments.py's _support_moments().
-func supportMoments(links []supportLink, roundByNum map[int]*RoundRow, sideMap map[string]string) []*Moment {
+// point of view.
+func supportMoments(links []supportLink, roundByNum map[int]*RoundRow, sideMap map[string]string, format matchsummary.Format) []*Moment {
 	var out []*Moment
 	for _, link := range links {
 		k := link.kill
@@ -378,7 +380,7 @@ func supportMoments(links []supportLink, roundByNum map[int]*RoundRow, sideMap m
 		flasher, killer, victim := link.flasher, link.killer, link.victim
 		team := teamOf(sideMap[flasher])
 		rnPtr := &rn
-		side := SideAtRound(sideMap[flasher], rnPtr)
+		side := SideAtRound(format, sideMap[flasher], rnPtr)
 		tick := link.killTick
 		s, e := clipWindowForKill(tick, rd.Start)
 
@@ -398,7 +400,7 @@ func supportMoments(links []supportLink, roundByNum map[int]*RoundRow, sideMap m
 		out = append(out, &Moment{
 			Kind: "support", Round: rnPtr, Tick: &tick, StartTick: &s, EndTick: &e,
 			Player: flasher, Side: side, Team: team,
-			Other: victim, OtherSide: SideAtRound(sideMap[victim], rnPtr), OtherTeam: teamOf(sideMap[victim]),
+			Other: victim, OtherSide: SideAtRound(format, sideMap[victim], rnPtr), OtherTeam: teamOf(sideMap[victim]),
 			X: k.VictimX, Y: k.VictimY, Z: k.VictimZ,
 			Label:  "Flash support",
 			Detail: "converted " + trimFloat1(link.lead) + "s after the flash",
@@ -409,7 +411,7 @@ func supportMoments(links []supportLink, roundByNum map[int]*RoundRow, sideMap m
 }
 
 // joinFlashSupport: stamp each flash row with how many kills it enabled
-// and who converted. Matches analysis/moments.py's _join_flash_support().
+// and who converted.
 func joinFlashSupport(utilMomentsList []*Moment, supports []supportLink) {
 	var flashes []*Moment
 	for _, m := range utilMomentsList {
@@ -469,9 +471,8 @@ func absInt(n int) int {
 }
 
 // crossfireMoments: two teammates putting damage into the same enemy
-// within a few seconds. Matches analysis/moments.py's
-// _crossfire_moments().
-func crossfireMoments(damage []Damage, roundByNum map[int]*RoundRow, sideMap map[string]string) []*Moment {
+// within a few seconds.
+func crossfireMoments(damage []Damage, roundByNum map[int]*RoundRow, sideMap map[string]string, format matchsummary.Format) []*Moment {
 	type byVictimKey struct {
 		round  int
 		victim string
@@ -535,7 +536,7 @@ func crossfireMoments(damage []Damage, roundByNum map[int]*RoundRow, sideMap map
 					}
 				}
 				rnPtr := rn
-				side := SideAtRound(sideMap[a1], &rnPtr)
+				side := SideAtRound(format, sideMap[a1], &rnPtr)
 				s, e := clipWindowForKill(*d1.Tick, rd.Start)
 
 				attrs := roundCtx(rd, d1.Tick, team, side)
@@ -551,7 +552,7 @@ func crossfireMoments(damage []Damage, roundByNum map[int]*RoundRow, sideMap map
 				out = append(out, &Moment{
 					Kind: "crossfire", Round: &rnPtr, Tick: d1.Tick, StartTick: &s, EndTick: &e,
 					Player: a1, Side: side, Team: team,
-					Other: victim, OtherSide: SideAtRound(sideMap[victim], &rnPtr), OtherTeam: vicTeam,
+					Other: victim, OtherSide: SideAtRound(format, sideMap[victim], &rnPtr), OtherTeam: vicTeam,
 					X: nil, Y: nil, Z: nil,
 					Label:  "Crossfire",
 					Detail: itoaSmall(dmg) + " damage together in " + trimFloat1(gap) + "s",
@@ -577,7 +578,7 @@ type siteCentroid struct {
 }
 
 // siteCentroids: bomb-site positions, measured from this match's own
-// observed plants. Matches analysis/moments.py's _site_centroids().
+// observed plants.
 func siteCentroids(data *MatchData) map[string]siteCentroid {
 	plants := map[string][][2]float64{}
 	for _, b := range data.Bomb {
@@ -605,8 +606,7 @@ func siteCentroids(data *MatchData) map[string]siteCentroid {
 	return out
 }
 
-// nearestSite: the site a point falls inside, or "". Matches
-// analysis/moments.py's _nearest_site().
+// nearestSite: the site a point falls inside, or "".
 func nearestSite(cx, cy float64, sites map[string]siteCentroid) string {
 	best := ""
 	bestD := math.Inf(1)
@@ -619,8 +619,7 @@ func nearestSite(cx, cy float64, sites map[string]siteCentroid) string {
 	return best
 }
 
-// executeMoments: a team's coordinated utility burst. Matches
-// analysis/moments.py's _execute_moments().
+// executeMoments: a team's coordinated utility burst.
 func executeMoments(utilMomentsList []*Moment, kills []Kill, roundByNum map[int]*RoundRow, sideMap map[string]string, sites map[string]siteCentroid) []*Moment {
 	type key struct {
 		round, team int
@@ -716,7 +715,7 @@ func executeMoments(utilMomentsList []*Moment, kills []Kill, roundByNum map[int]
 	return out
 }
 
-// executeRow: one execute. Matches analysis/moments.py's _execute_row().
+// executeRow: one execute.
 func executeRow(rn, team int, win []*Moment, throwers []string, cx, cy float64, cz *float64, spread float64,
 	rd *RoundRow, rkills []Kill, sideMap map[string]string, sites map[string]siteCentroid) *Moment {
 
@@ -804,7 +803,7 @@ func joinDash(bits []string) string {
 	return out
 }
 
-// utilDetail matches analysis/moments.py's _util_detail().
+// utilDetail is a utility row's prose summary (the Detail field).
 func utilDetail(m *Moment) string {
 	a := m.Attrs
 	switch m.Kind {
@@ -833,12 +832,25 @@ func utilDetail(m *Moment) string {
 			bits = append(bits, itoaSmall(td)+" team damage")
 		}
 		return joinComma(bits)
+	case "smoke":
+		// Only once measured (smokeeffect.go); an old parse keeps "".
+		if _, ok := a["enemies_facing"]; !ok {
+			return ""
+		}
+		f, g := asInt(a["enemies_facing"]), asInt(a["enemies_gave_up"])
+		if f == 0 {
+			return "no enemy holding toward it"
+		}
+		face := itoaSmall(f) + " enemies holding toward it"
+		if f == 1 {
+			face = "1 enemy holding toward it"
+		}
+		return face + ", " + itoaSmall(g) + " gave up"
 	}
 	return ""
 }
 
-// roundMoments: one row per round. Matches analysis/moments.py's
-// _round_moments().
+// roundMoments: one row per round.
 func roundMoments(rounds []*RoundRow) []*Moment {
 	var out []*Moment
 	for _, r := range rounds {

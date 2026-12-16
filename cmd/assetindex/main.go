@@ -1,13 +1,13 @@
 // Command assetindex tints the Premier banner and writes the UI asset
-// manifest - the last step of tools/extract_ui_assets.{sh,ps1,bat} when those
-// are run by hand. It replaces `python assetindex.py <dir>` one for one.
+// manifest - the last step of tools/assets/extract_ui_assets.{sh,ps1,bat} when those
+// are run by hand.
 //
 //	assetindex <assets_dir>
 //
 // The app never runs this: it calls internal/assets.Finish in-process and sets
-// CS2VIEWER_SKIP_INDEX so the scripts skip the step. Output matches the Python
-// entry point it replaced: every log line on stdout, and on failure the lines
-// before the last plus "error: <message>" on stderr, exiting 1.
+// CS2VIEWER_SKIP_INDEX so the scripts skip the step. Output: every log line on
+// stdout, and on failure the lines before the last plus "error: <message>" on
+// stderr, exiting 1.
 package main
 
 import (

@@ -33,7 +33,7 @@
     // Every value is Valve's, read out of the `verticalsections` block of
     // `resource/overviews/<map>.txt` in pak01_dir.vpk (the "lower" section's
     // AltitudeMax) - the same file the calibration in match2d.logic.js comes
-    // from, pulled by tools/extract_map_calibration.mjs. Only maps that
+    // from, pulled by tools/assets/extract_map_calibration.mjs. Only maps that
     // declare a `verticalsections` block are listed; a map with a
     // `<map>_lower_radar_psd.png` radar on disk but no block is single-level as far as
     // the game is concerned, and drawing a second floor for it would cut

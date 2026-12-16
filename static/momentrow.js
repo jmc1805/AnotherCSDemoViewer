@@ -27,6 +27,10 @@ const MomentRow = (() => {
     const dec = s => { try { return decodeURIComponent(s || ''); } catch (e) { return s || ''; } };
     const closeBtnFor = (scope, rid) => scope.querySelector('.clip-close-btn[data-rid="' + rid + '"]');
     const recordBtnFor = (scope, rid) => scope.querySelector('.clip-record-btn[data-rid="' + rid + '"]');
+    const deleteBtnFor = (scope, rid) => scope.querySelector('.clip-delete-btn[data-rid="' + rid + '"]');
+    const clipBtns = (scope, rid) => ({
+        recordBtn: recordBtnFor(scope, rid), closeBtn: closeBtnFor(scope, rid), deleteBtn: deleteBtnFor(scope, rid),
+    });
 
     /** The match file this button acts on: per-row first, list-level fallback. */
     function fileOf(btn, opts) {
@@ -90,7 +94,7 @@ const MomentRow = (() => {
             ClipBox.show(resultEl, {
                 url: btn.dataset.clipUrl, caption, saved: true,
                 warning: shortWarning(btn),
-                recordBtn: btn, closeBtn: closeBtnFor(scope, rid),
+                ...clipBtns(scope, rid), recordBtn: btn,
             });
             return;
         }
@@ -132,7 +136,7 @@ const MomentRow = (() => {
                 // filename, so without this the browser replays old footage.
                 ClipBox.show(resultEl, {
                     url: d.clip_url + '?t=' + Date.now(), caption, warning: d.warning,
-                    recordBtn: btn, closeBtn: closeBtnFor(scope, btn.dataset.rid),
+                    ...clipBtns(scope, btn.dataset.rid), recordBtn: btn,
                 });
                 btn.disabled = false;
                 return;
@@ -141,6 +145,26 @@ const MomentRow = (() => {
                 + MomentRowLogic.esc(d.message || 'Recording…') + '</span>';
             setTimeout(() => pollStatus(scope, jobId, resultEl, btn, caption), POLL_MS);
         }).catch(() => fail(resultEl, btn, 'Lost track of the job.'));
+    }
+
+    /**
+     * Delete a row's recorded clip from disk (POST /clips/recorded/delete) and
+     * put the row back to "🎥 record". The moment, and a saved custom clip's
+     * window, stay - only the .mp4 goes.
+     */
+    function deleteClip(scope, btn) {
+        const rid = btn.dataset.rid;
+        const recordBtn = recordBtnFor(scope, rid);
+        const target = ClipBox.parseUrl(recordBtn && recordBtn.dataset.clipUrl);
+        if (!target || btn.disabled) return;
+        if (!window.confirm('Delete this recorded clip from disk? The moment stays - you can record it again.')) return;
+        const mount = scope.querySelector('#rec-' + rid);
+        ClipBox.unload(mount);
+        btn.disabled = true;
+        ClipBox.deleteFiles([target])
+            .then(() => ClipBox.forget(mount, clipBtns(scope, rid)))
+            .catch(e => window.alert(e.message))
+            .finally(() => { btn.disabled = false; });
     }
 
     /**
@@ -168,6 +192,9 @@ const MomentRow = (() => {
                 return;
             }
 
+            const delClip = e.target.closest('.clip-delete-btn[data-rid]');
+            if (delClip && scope.contains(delClip)) { deleteClip(scope, delClip); return; }
+
             const jump = e.target.closest('.demo-jump-btn');
             if (jump && scope.contains(jump)) {
                 if (typeof DemoJump === 'undefined') return;
@@ -181,6 +208,16 @@ const MomentRow = (() => {
             const del = e.target.closest('.mr-delete-btn[data-id]');
             if (del && scope.contains(del)) {
                 if (cur.onDelete) cur.onDelete(del.dataset.id, del);
+                return;
+            }
+
+            const verdict = e.target.closest('.mr-verdict-btn[data-val]');
+            if (verdict && scope.contains(verdict)) {
+                const group = verdict.closest('.mr-verdict');
+                if (group && cur.onVerdict) {
+                    const next = MomentRowLogic.nextVerdict(group.dataset.verdict || null, verdict.dataset.val);
+                    cur.onVerdict(+group.dataset.idx, next, group);
+                }
                 return;
             }
 
@@ -205,11 +242,7 @@ const MomentRow = (() => {
         (rows || []).forEach((row, i) => {
             if (!row.clip_url) return;
             const rid = (idPrefix || 'mr') + '-' + i;
-            ClipBox.prime({
-                url: row.clip_url,
-                recordBtn: recordBtnFor(scope, rid),
-                closeBtn: closeBtnFor(scope, rid),
-            });
+            ClipBox.prime({ url: row.clip_url, ...clipBtns(scope, rid) });
         });
     }
 
@@ -257,5 +290,5 @@ const MomentRow = (() => {
         scope.querySelectorAll(sel || '.hl-item').forEach(item => teardownRow(scope, item));
     }
 
-    return { wire, togglePreview, startRecording, primeClips, teardownRow, teardown };
+    return { wire, togglePreview, startRecording, deleteClip, primeClips, teardownRow, teardown };
 })();

@@ -7,15 +7,15 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/pyval"
 )
 
-// Route describes one Flask endpoint for URLFor by its rule.
+// Route describes one endpoint for URLFor by its rule.
 type Route struct {
-	Rule string // Flask rule syntax: "/players/<path:name>"
+	Rule string // rule syntax: "/players/<path:name>"
 }
 
-// URLFor returns a url_for global over the given endpoint table, matching
-// Flask/werkzeug's URL building for the rules this app uses: a rule
-// variable is quoted with werkzeug's path-segment safe set, and any keyword
-// the rule does not consume becomes a query argument in the order given.
+// URLFor returns the templates' url_for global over the given endpoint
+// table: a rule variable is quoted with the URL path-segment safe set,
+// and any keyword the rule does not consume becomes a query
+// argument in the order given.
 func URLFor(endpoints map[string]Route) Func {
 	return func(args []any, kwargs *pyval.Dict) (any, error) {
 		if len(args) != 1 {

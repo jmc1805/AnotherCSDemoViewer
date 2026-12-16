@@ -19,10 +19,9 @@ import (
 // PlayersIndexVersion matches PLAYERS_INDEX_VERSION.
 const PlayersIndexVersion = 4
 
-// profileRowDict converts a ProfileRow into the dict
-// compute_player_profile_rows() builds, key order and value shapes included
-// (weapons as {weapon: [shots, hits, kills]} in first-use order) - the
-// Python server reads players_index.json too.
+// profileRowDict converts a ProfileRow into its players_index.json form,
+// key order and value shapes included (weapons as {weapon: [shots, hits,
+// kills]} in first-use order).
 func profileRowDict(r matchsummary.ProfileRow) *pyval.Dict {
 	optInt := func(p *int) any {
 		if p == nil {
@@ -69,7 +68,7 @@ func (s *Server) utilityLabels() map[string]utilityrating.LabelInfo {
 	return out
 }
 
-// playersIndex is _players_index(): {match file: {v, processed_epoch, map,
+// playersIndex is {match file: {v, processed_epoch, map,
 // rounds, rows}}, rebuilding stale rosters and pruning deleted matches.
 func (s *Server) playersIndex() *pyval.Dict {
 	lookup := s.demoLookup()
@@ -173,6 +172,56 @@ type playerAgg struct {
 	rank                                *pyval.Dict
 	rankEpoch                           int64
 	files                               []any
+	history                             []matchLine
+}
+
+// matchLine is one player's line in one match, kept beside the lifetime
+// totals so the player page can show form over time and a recent-matches
+// table rather than only the sums.
+type matchLine struct {
+	file, mp                                      string
+	rounds, kills, deaths, assists, hs, dmg, kast int64
+	win, rankType, rank                           any
+}
+
+// hltvRating is the HLTV-2.0-style rating the players table and profile
+// page show, over any span of rounds - one match or a whole career. One
+// definition so a match's rating and the lifetime one can't drift apart.
+// nil when there are no rounds to divide by.
+func hltvRating(rounds, kills, deaths, assists, kastRounds, dmg int64) any {
+	if rounds == 0 {
+		return nil
+	}
+	r := float64(rounds)
+	kpr := float64(kills) / r
+	dpr := float64(deaths) / r
+	apr := float64(assists) / r
+	kast := 100 * float64(kastRounds) / r
+	adr := float64(dmg) / r
+	impact := 2.13*kpr + 0.42*apr - 0.41
+	return pyval.Round(math.Max(0.01, 0.0073*kast+0.3591*kpr-0.5329*dpr+0.2372*impact+0.0032*adr+0.1587), 2)
+}
+
+// dict is the match line as the player page's history rows carry it.
+func (m matchLine) dict() *pyval.Dict {
+	var kd, adr, hsPct, kastPct any = float64(m.kills), int64(0), int64(0), nil
+	if m.deaths != 0 {
+		kd = pyval.Round(float64(m.kills)/float64(m.deaths), 2)
+	}
+	if m.rounds != 0 {
+		adr = pyval.Round(float64(m.dmg)/float64(m.rounds), 1)
+		kastPct = int64(pyval.RoundInt(100 * float64(m.kast) / float64(m.rounds)))
+	}
+	if m.kills != 0 {
+		hsPct = int64(pyval.RoundInt(100 * float64(m.hs) / float64(m.kills)))
+	}
+	return pyval.NewDict(
+		"file", m.file, "map", m.mp, "rounds", m.rounds,
+		"kills", m.kills, "deaths", m.deaths, "assists", m.assists,
+		"kd", kd, "adr", adr, "hsPct", hsPct, "kastPct", kastPct,
+		"rating", hltvRating(m.rounds, m.kills, m.deaths, m.assists, m.kast, m.dmg),
+		"win", m.win, "rank_type", m.rankType, "rank", m.rank,
+	)
 }
 
 func intOf(v any) int64 {
@@ -188,7 +237,7 @@ func intOf(v any) int64 {
 	return 0
 }
 
-// rankLabelOf is match_summary.rank_label(rank_type, rank) over JSON values.
+// rankLabelOf is matchsummary.RankLabel over JSON values.
 func rankLabelOf(rankType, rank any) any {
 	if !pyval.Truthy(rank) {
 		return nil
@@ -204,8 +253,8 @@ func rankLabelOf(rankType, rank any) any {
 	return label
 }
 
-// playersAggregate is _players_aggregate(index): one full profile per
-// player name.
+// playersAggregate builds one full profile per player name from the match
+// index.
 func playersAggregate(index *pyval.Dict) []*pyval.Dict {
 	var order []string
 	agg := map[string]*playerAgg{}
@@ -257,6 +306,13 @@ func playersAggregate(index *pyval.Dict) []*pyval.Dict {
 				a.utilRounds += rounds
 			}
 			a.files = append(a.files, fname)
+			a.history = append(a.history, matchLine{
+				file: fname, mp: mp, rounds: rounds,
+				kills: intOf(r.GetOr("kills", int64(0))), deaths: intOf(r.GetOr("deaths", int64(0))),
+				assists: intOf(r.GetOr("assists", int64(0))), hs: intOf(r.GetOr("hs", int64(0))),
+				dmg: intOf(r.GetOr("dmg", int64(0))), kast: intOf(r.GetOr("kast_rounds", int64(0))),
+				win: r.GetOr("win", nil), rankType: r.GetOr("rank_type", nil), rank: r.GetOr("rank", nil),
+			})
 			if sid := r.GetOr("steam_id", nil); pyval.Truthy(sid) && !pyval.Truthy(a.steamID) {
 				a.steamID = sid
 			}
@@ -359,18 +415,8 @@ func playersAggregate(index *pyval.Dict) []*pyval.Dict {
 			return mates[i].winPct > mates[j].winPct
 		})
 
-		var rating any
-		if a.rounds != 0 {
-			r := float64(a.rounds)
-			kpr := float64(a.kills) / r
-			dpr := float64(a.deaths) / r
-			apr := float64(a.assists) / r
-			kast := 100 * float64(a.kastRounds) / r
-			adr := float64(a.dmg) / r
-			impact := 2.13*kpr + 0.42*apr - 0.41
-			rating = pyval.Round(math.Max(0.01, 0.0073*kast+0.3591*kpr-0.5329*dpr+0.2372*impact+0.0032*adr+0.1587), 2)
-		}
-		var kd, adr, hsPct, utilRating, winPct any
+		rating := hltvRating(a.rounds, a.kills, a.deaths, a.assists, a.kastRounds, a.dmg)
+		var kd, adr, hsPct, utilRating, winPct, kastPct any
 		if a.deaths != 0 {
 			kd = pyval.Round(float64(a.kills)/float64(a.deaths), 2)
 		} else {
@@ -379,6 +425,7 @@ func playersAggregate(index *pyval.Dict) []*pyval.Dict {
 		adr, hsPct, winPct = int64(0), int64(0), int64(0)
 		if a.rounds != 0 {
 			adr = pyval.Round(float64(a.dmg)/float64(a.rounds), 1)
+			kastPct = pyval.Round(100*float64(a.kastRounds)/float64(a.rounds), 1)
 		}
 		if a.kills != 0 {
 			hsPct = pyval.Round(100*float64(a.hs)/float64(a.kills), 1)
@@ -422,6 +469,10 @@ func playersAggregate(index *pyval.Dict) []*pyval.Dict {
 		for _, mt := range mates[:min(8, len(mates))] {
 			matesOut = append(matesOut, pyval.NewDict("name", mt.name, "games", mt.games, "wins", mt.wins, "winPct", mt.winPct))
 		}
+		history := make([]any, len(a.history))
+		for i, m := range a.history {
+			history[i] = m.dict()
+		}
 		out = append(out, pyval.NewDict(
 			"name", a.name,
 			"steam_id", a.steamID,
@@ -444,6 +495,9 @@ func playersAggregate(index *pyval.Dict) []*pyval.Dict {
 			"weapons", weaponsOut,
 			"teammates", matesOut,
 			"files", a.files,
+			"rounds", a.rounds,
+			"kastPct", kastPct,
+			"history", history,
 		))
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -461,10 +515,11 @@ type playersAggCache struct {
 	valid  bool
 	list   []*pyval.Dict
 	byName map[string]*pyval.Dict
+	corpus any // corpusMedians(list), built with it
 	gen    int64
 }
 
-// playersAggregateCached is _players_aggregate_cached(): keyed on the
+// playersAggregateCached is the players rollup, keyed on the
 // players index file's mtime so the table and every profile page share one
 // warm rollup.
 func (s *Server) playersAggregateCached() ([]*pyval.Dict, map[string]*pyval.Dict) {
@@ -475,7 +530,7 @@ func (s *Server) playersAggregateCached() ([]*pyval.Dict, map[string]*pyval.Dict
 	if info, err := os.Stat(s.playersIndexPath()); err == nil {
 		key = info.ModTime().UnixNano()
 	} else {
-		// id(idx) in Python: a fresh object every call, so never a hit.
+		// A fresh index object every call, so never a hit.
 		s.playersAgg.gen++
 		key = -s.playersAgg.gen
 	}
@@ -485,9 +540,70 @@ func (s *Server) playersAggregateCached() ([]*pyval.Dict, map[string]*pyval.Dict
 		for _, p := range list {
 			byName[pyval.Str(p.GetOr("name", nil))] = p
 		}
-		s.playersAgg = playersAggCache{key: key, valid: true, list: list, byName: byName, gen: s.playersAgg.gen}
+		s.playersAgg = playersAggCache{key: key, valid: true, list: list, byName: byName,
+			corpus: corpusMedians(list), gen: s.playersAgg.gen}
 	}
 	return s.playersAgg.list, s.playersAgg.byName
+}
+
+// playersCorpusMedians is the corpus reference the player page compares a
+// profile against, from the same warm rollup as the profile itself.
+func (s *Server) playersCorpusMedians() any {
+	s.playersAggregateCached()
+	s.playersAggMu.Lock()
+	defer s.playersAggMu.Unlock()
+	return s.playersAgg.corpus
+}
+
+// Corpus medians are taken over players with at least corpusMinMatches
+// matches (one-off opponents are noise), and only when at least
+// corpusMinPlayers qualify - below that a "median" is one or two people and
+// the comparison would mislead, so it is nil and the page hides it.
+const (
+	corpusMinMatches = 3
+	corpusMinPlayers = 5
+)
+
+var corpusStatKeys = []string{"rating", "kd", "adr", "hsPct", "kastPct", "utilRating", "winPct"}
+
+// corpusMedians is {stat: median} over the regular players in list, each
+// stat's median taken over the players that have it (utilRating and rating
+// can be null). nil when too few players qualify.
+func corpusMedians(list []*pyval.Dict) any {
+	var regulars []*pyval.Dict
+	for _, p := range list {
+		if intOf(p.GetOr("matches", nil)) >= corpusMinMatches {
+			regulars = append(regulars, p)
+		}
+	}
+	if len(regulars) < corpusMinPlayers {
+		return nil
+	}
+	out := pyval.NewDict("players", int64(len(regulars)))
+	for _, k := range corpusStatKeys {
+		var vals []float64
+		for _, p := range regulars {
+			v := p.GetOr(k, nil)
+			if v == nil {
+				continue
+			}
+			if f, ok := pyval.AsFloat(v); ok {
+				vals = append(vals, f)
+			}
+		}
+		if len(vals) == 0 {
+			out.Set(k, nil)
+			continue
+		}
+		sort.Float64s(vals)
+		mid := len(vals) / 2
+		med := vals[mid]
+		if len(vals)%2 == 0 {
+			med = (vals[mid-1] + vals[mid]) / 2
+		}
+		out.Set(k, pyval.Round(med, 2))
+	}
+	return out
 }
 
 // GET /players
@@ -509,9 +625,49 @@ func (s *Server) handlePlayerPage(w http.ResponseWriter, r *http.Request, p map[
 		return
 	}
 	page := prof.Copy() // the cached dict is shared across requests
+	page.Set("history", s.playerHistory(prof))
+	page.Set("corpus", s.playersCorpusMedians())
 	page.Set("timing", s.playerTimingFeatures(prof.GetOr("steam_id", nil)))
 	page.Set("rankedTiming", s.rankedAvgTimingFeatures())
 	s.render(w, r, "player.html", map[string]any{"p": page, "nav_active": "players"})
+}
+
+// playerHistory is the profile's per-match lines, newest first, each with
+// the match's played date, mode token and raw map name added. Each row is a
+// copy: the cached rows are shared across requests.
+func (s *Server) playerHistory(prof *pyval.Dict) []any {
+	src, _ := prof.GetOr("history", []any{}).([]any)
+	type row struct {
+		d     *pyval.Dict
+		epoch int64
+		file  string
+	}
+	rows := make([]row, 0, len(src))
+	for _, v := range src {
+		d, ok := v.(*pyval.Dict)
+		if !ok {
+			continue
+		}
+		d = d.Copy()
+		f := pyval.Str(d.GetOr("file", ""))
+		m := s.matchMeta(f, nil, nil)
+		d.Set("played_epoch", m.PlayedEpoch)
+		d.Set("played_label", m.PlayedLabel)
+		d.Set("mode", m.Mode)
+		d.Set("map_raw", m.MapRaw)
+		rows = append(rows, row{d, m.PlayedEpoch, f})
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].epoch != rows[j].epoch {
+			return rows[i].epoch > rows[j].epoch
+		}
+		return rows[i].file > rows[j].file
+	})
+	out := make([]any, len(rows))
+	for i, r := range rows {
+		out[i] = r.d
+	}
+	return out
 }
 
 // ── timing metrics (player page) ─────────────────────────────────────────
@@ -538,13 +694,14 @@ func (s *Server) timingCorpusFingerprint() string {
 		if err != nil {
 			continue
 		}
-		parts = append(parts, name+"\x00"+itoa64(info.ModTime().Unix()))
+		parts = append(parts, name+"\x00"+itoa64(info.ModTime().UnixNano()))
 	}
 	sort.Strings(parts)
 	return strings.Join(parts, "\x01")
 }
 
-// timingCorpusBuild is _timing_corpus_build().
+// timingCorpusBuild computes the timing metrics of every Overwatch-extracted
+// match, per player.
 func (s *Server) timingCorpusBuild() map[string][]features.TimingResult {
 	byPlayer := map[string][]features.TimingResult{}
 	names, _ := readDirNames(s.cfg.OverwatchRawDir)
@@ -612,9 +769,9 @@ func (s *Server) timingCorpusCached() (map[string][]features.TimingResult, strin
 	return s.timingCorpus.byPlayer, key
 }
 
-// exactMean is statistics.mean over floats: the exact rational mean,
-// correctly rounded - not a running float sum, which can land an ulp away
-// and then round(…, 3) differently.
+// exactMean is the exact rational mean, correctly rounded - not a running
+// float sum, which can land an ulp away and then round to 3 places
+// differently.
 func exactMean(vals []float64) float64 {
 	sum := new(big.Rat)
 	for _, v := range vals {
@@ -627,7 +784,8 @@ func exactMean(vals []float64) float64 {
 	return f
 }
 
-// avgTimingEntries is _avg_timing_entries().
+// avgTimingEntries averages each timing metric over one player's matches
+// (nil where no match has it).
 func avgTimingEntries(entries []features.TimingResult) *pyval.Dict {
 	out := pyval.NewDict()
 	pick := func(get func(features.TimingResult) *features.TimingValue) any {
@@ -660,7 +818,9 @@ func avgTimingEntries(entries []features.TimingResult) *pyval.Dict {
 	return out
 }
 
-// playerTimingFeatures is _player_timing_features(steam_id).
+// playerTimingFeatures averages a player's timing features over every match
+// in the timing corpus, with the match count; nil for an empty steam id or a
+// player with no entries.
 func (s *Server) playerTimingFeatures(steamID any) any {
 	if !pyval.Truthy(steamID) {
 		return nil
@@ -675,8 +835,8 @@ func (s *Server) playerTimingFeatures(steamID any) any {
 	return avg
 }
 
-// rankedAvgTimingFeatures is _ranked_avg_timing_features(): cached on the
-// timing corpus fingerprint alone, exactly as app.py does.
+// rankedAvgTimingFeatures ranks the per-player timing averages, cached on
+// the timing corpus fingerprint alone.
 func (s *Server) rankedAvgTimingFeatures() any {
 	key := s.timingCorpusFingerprint()
 	s.timingMu.Lock()

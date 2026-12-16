@@ -24,7 +24,7 @@
     //
     // These are Valve's own numbers, not hand-tuned ones: `pos_x`/`pos_y`/
     // `scale` out of `resource/overviews/<map>.txt` inside pak01_dir.vpk, the
-    // file the game itself projects the radar with. `tools/extract_map_calibration.mjs`
+    // file the game itself projects the radar with. `tools/assets/extract_map_calibration.mjs`
     // pulls them and diffs them against this table - run it after a map update
     // rather than nudging a number until the dots look right.
     const MAP_LIBRARY = {
@@ -38,6 +38,7 @@
         "de_overpass": { scale: 5.2,  x: -4831, y: 1781 },
         "de_cache":    { scale: 5.5,  x: -2000, y: 3250 },
         "de_train":    { scale: 4.082077, x: -2308, y: 2078 },
+        "de_cbble":    { scale: 4.724792, x: -3615, y: 2712 },
     };
 
     // Fallback calibration for a map with no MAP_LIBRARY entry. Every world
@@ -60,6 +61,8 @@
     const TICKRATE             = 64;
     const REGULATION_HALF      = 12;   // rounds per regulation half
     const REGULATION_ROUNDS    = 24;   // total regulation rounds
+    const WINGMAN_HALF         = 8;    // Wingman (MR8) regulation half
+    const WINGMAN_RANK_TYPE    = 7;
     const OT_HALF_LEN          = 3;    // rounds per OT half (MR3)
 
     const SPRAY_DURATION_TICKS = 6;
@@ -84,8 +87,9 @@
     // elimination), ct_killed (T won by elimination), time_ran_out.
     //
     // Icons use the real equipment art (static/assets/equipment/) when the VPK
-    // pipeline has been run - c4 for exploded, defuser for defused - same §1
-    // deletion-test gate as the sidebar loadout icons. "Elimination" has no CS2
+    // pipeline has been run - c4 for exploded, defuser for defused - the same
+    // gate as the sidebar loadout icons (the page must still work with the
+    // assets deleted). "Elimination" has no CS2
     // economy item to extract, so it's a small hand-drawn skull glyph in the same
     // flat white-on-transparent style, built from primitives (not a traced path)
     // so it stays crisp at ~13px. Without static/assets/ present, everything
@@ -120,11 +124,31 @@
     // match.html, which don't have per-match tick data to detect the real OT
     // starting side. viewer.js has that data and does its own live detection
     // (see isSwappedAtRound there), so it does not use this helper.
-    function isSwappedAtRoundSimple(rNum) {
-        if (rNum <= REGULATION_HALF)   return false;
-        if (rNum <= REGULATION_ROUNDS) return true;
-        const otHalfIdx = Math.floor((rNum - REGULATION_ROUNDS - 1) / OT_HALF_LEN);
+    // `half` is the match's regulation half (halfFor); 12 when omitted.
+    function isSwappedAtRoundSimple(rNum, half) {
+        const h = half > 0 ? half : REGULATION_HALF;
+        if (rNum <= h)     return false;
+        if (rNum <= 2 * h) return true;
+        const otHalfIdx = Math.floor((rNum - 2 * h - 1) / OT_HALF_LEN);
         return otHalfIdx % 2 === 0;
+    }
+
+    // Rounds per regulation half for a match document: 8 for Wingman (MR8),
+    // else 12. Wingman when any player carries a Wingman rank (rank_type 7),
+    // or the match has at most four players - counted as the larger of the
+    // rank rows and the distinct names in kills/damage, so a 5v5 that ended
+    // with few humans left is never taken for a 2v2. Mirrors the server's
+    // matchsummary.FormatOf.
+    function halfFor(match) {
+        if (!match) return REGULATION_HALF;
+        const ranks = match.ranks || [];
+        if (ranks.some(r => r && r.rank_type === WINGMAN_RANK_TYPE)) return WINGMAN_HALF;
+        const names = new Set();
+        const add = n => { if (n) names.add(n); };
+        (match.kills || []).forEach(k => { add(k.attacker_name); add(k.victim_name); });
+        (match.damage || []).forEach(d => { add(d.attacker_name); add(d.victim_name); });
+        const players = Math.max(ranks.length, names.size);
+        return players > 0 && players <= 4 ? WINGMAN_HALF : REGULATION_HALF;
     }
 
     // `assets` is the window.Assets module ({available(), url(kind,key)}) or
@@ -141,6 +165,26 @@
             if (src) return `<img class="rreason-ico" src="${src}" alt="${emoji}">`;
         }
         return emoji;
+    }
+
+    /**
+     * Drop the second copy of each flash in an older parse, made when
+     * cmd/parser recorded every flash twice (same tick, same thrower).
+     * One thrower cannot detonate two flashes on one tick, so (tick, thrower)
+     * is the identity - the same rule as moments.DedupeFlashes in Go. Order
+     * is kept and a clean parse comes back unchanged.
+     * @param {Array<{tick:number, thrower_name:string}>} flashes
+     * @returns {Array} a new array
+     */
+    function dedupeFlashes(flashes) {
+        const seen = new Set();
+        return (flashes || []).filter(f => {
+            if (!f || f.tick == null) return true;
+            const key = f.tick + '\u0000' + (f.thrower_name || '');
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
     }
 
     function roundReasonLabel(reason) {
@@ -160,6 +204,7 @@
         SPRAY_DURATION_TICKS, HE_FADE_TICKS, PLAYER_TRAIL_TICKS,
         AUDIBLE_SPEED, RUN_SPEED_REF, FOOTSTEP_RADIUS_MIN, FOOTSTEP_RADIUS_MAX, FOOTSTEP_FADE_MARGIN,
         REASON_EQUIP_KEY, REASON_EMOJI, SKULL_ICON_SRC,
-        easeOut, worldToCanvas, isSwappedAtRoundSimple, roundReasonIcon, roundReasonLabel,
+        easeOut, worldToCanvas, isSwappedAtRoundSimple, halfFor, WINGMAN_HALF, roundReasonIcon, roundReasonLabel,
+        dedupeFlashes,
     };
 }));

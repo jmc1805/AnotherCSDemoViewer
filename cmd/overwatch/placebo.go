@@ -1,7 +1,7 @@
 package main
 
-// placebo.go - the two controls the 2026-09-26 audit asked the wallhack
-// features for. Both answer the same weakness of occluded tracking: a
+// placebo.go - two controls for the wallhack features. Both answer the same
+// weakness of occluded tracking: a
 // crosshair sitting within 4° of a hidden enemy is what a wallhack does, but
 // it is also what holding a common angle does, and "unknowable" in the team-
 // information model still contains everything a player knows about the MAP.
@@ -34,8 +34,8 @@ const (
 	// surprisePseudoN: how many placebo enemies' worth of the player's
 	// whole-match placebo rate a sample's own rate is shrunk toward. A sample
 	// usually holds a handful of placebos, and 0 hits out of 2 must not mean
-	// "map knowledge never looks here" (infinite bits). Unmeasured - checked
-	// against the corpus with tools/featurecorr, like CueMemoryTicks.
+	// "map knowledge never looks here" (infinite bits). Not measured; only
+	// sanity-checked against real matches, like CueMemoryTicks.
 	surprisePseudoN = 5.0
 
 	// surpriseMinP floors the map-knowledge hit chance, capping one hit at

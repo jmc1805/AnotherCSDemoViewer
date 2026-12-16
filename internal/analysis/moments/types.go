@@ -1,5 +1,4 @@
-// Package moments is the Go destination for analysis/moments.py, per
-// GO_MIGRATION.md's Phase 3: the moment index - one flat, pre-derived,
+// Package moments builds the moment index - one flat, pre-derived,
 // queryable record per interesting thing that happened in a match (every
 // kill from both sides, every piece of utility, every round). This is the
 // data layer behind internal/analysis/query's predicate engine.
@@ -8,7 +7,7 @@
 // extractor, no .dem, no tick chunks. Same posture as
 // internal/analysis/utilityrating.
 //
-// Two hard rules, both about size, carried over unchanged:
+// Two hard rules, both about size:
 //  1. Never touch grenades[] - ~205k trajectory points, 95% of the
 //     document, nothing a query would ever filter on. This package's
 //     MatchData type has no field for it at all, so a caller literally
@@ -16,29 +15,25 @@
 //  2. Build one match at a time - the resulting index is ~150 KB per
 //     match, the source documents are not.
 //
-// DESIGN NOTE on Moment.Attrs: Python builds each moment as a dict whose
-// key set genuinely differs by `kind` (a kill row and a clutch row share
-// almost no attribute names). A fixed Go struct with `omitempty` cannot
-// represent this correctly - many attributes are meaningful at their zero
-// value (`hs: false`, `enabled_kills: 0`), so `omitempty` would silently
-// drop real data instead of absent data, breaking the "absent != zero"
-// rule CLAUDE.md states as a hard convention. `Attrs map[string]any` is
-// therefore the honest translation of what this data actually is: a
-// JSON object built dynamically per moment kind. `nil` inside the map is
-// Python's `None` (marshals to JSON `null`); every attribute this package
-// sets is set explicitly, including false/0/"" values, never omitted.
+// Moment.Attrs: each moment's attribute set genuinely differs by `kind` (a
+// kill row and a clutch row share almost no attribute names). A fixed Go
+// struct with `omitempty` cannot represent this - many attributes are
+// meaningful at their zero value (`hs: false`, `enabled_kills: 0`), so
+// `omitempty` would silently drop real data instead of absent data, and
+// absent must never read as zero. So `Attrs map[string]any` is a JSON
+// object built per moment kind: `nil` inside the map means "no value"
+// (JSON `null`), and every attribute this package sets is set explicitly,
+// including false/0/"" values, never omitted.
 //
-// DESIGN NOTE on optional fields outside Attrs: numeric fields that can be
-// genuinely absent (a tick, a coordinate) use pointers, since 0 is a legal
-// value for all of them. String fields that can be absent (player, side,
-// bomb site, ...) use a plain string with "" standing in for Python's
-// None - safe because no real value in this domain is ever the empty
-// string, and every place Python spells `is None` on these fields is
-// already a truthiness/equality check that "" satisfies identically. This
-// keeps the huge surface of this port readable; where the wire-exact
-// null-vs-"" distinction matters, Phase 4's JSON-semantic parity differ
-// (GO_MIGRATION.md §5) is where it gets checked, not here.
+// Optional fields outside Attrs: numeric fields that can be genuinely
+// absent (a tick, a coordinate) use pointers, since 0 is a legal value for
+// all of them. String fields that can be absent (player, side, bomb site,
+// ...) use a plain string with "" meaning "no value" - safe because no real
+// value in this domain is ever the empty string. json.go writes those
+// fields as null.
 package moments
+
+import "github.com/cs2viewer/demoinfocs/internal/tickchunk"
 
 // ── Input: the subset of match JSON this package reads ───────────────────
 
@@ -65,8 +60,8 @@ type Round struct {
 
 // Kill is one processed_matches/<match>.json kills[] entry. Coordinates
 // are pointers with no omitempty semantics relied upon for decoding - a
-// pre-2026-08-19 parse simply lacks the keys, leaving these nil, and 0 is
-// a legal world coordinate once they exist.
+// parse from an older parser version lacks the keys, leaving these nil, and
+// 0 is a legal world coordinate once they exist.
 type Kill struct {
 	Tick          *int     `json:"tick,omitempty"`
 	RoundNum      *int     `json:"round_num,omitempty"`
@@ -104,11 +99,9 @@ type Damage struct {
 	Weapon       string `json:"weapon,omitempty"`
 }
 
-// Blind is one processed_matches/<match>.json blind[] entry. RoundNum has
-// no counterpart in the real parser today (confirmed by direct grep of
-// cmd/parser) but is decoded anyway per this package's "additive field"
-// convention - see round_lookup's fallback and _round_num_of's precedence
-// test in moments_test.py.
+// Blind is one processed_matches/<match>.json blind[] entry. cmd/parser
+// does not write RoundNum today, but it is decoded anyway: roundNumOf
+// prefers it when present and falls back to the tick lookup.
 type Blind struct {
 	Tick          *int    `json:"tick,omitempty"`
 	RoundNum      *int    `json:"round_num,omitempty"`
@@ -176,11 +169,17 @@ type MatchData struct {
 	HE       []UtilEvent `json:"he,omitempty"`
 	Bomb     []BombEvent `json:"bomb,omitempty"`
 	Ranks    []RankRow   `json:"ranks,omitempty"`
+
+	// Positions is every player's track from the v2 tick chunks, filled in
+	// by the server (internal/tickchunk.LoadDir) - never part of the match
+	// file. Nil means no zone_visit moments (zonevisits.go).
+	Positions map[string][]tickchunk.Sample `json:"-"`
 }
 
-// Meta is app.py's _match_meta() dict - map/mode/date come from here, NOT
-// from MatchData, whose mode/timestamp fields are declared by the parser
-// but always empty on disk (they're encoded in the filename instead).
+// Meta is the match's metadata as the web layer knows it - map/mode/date
+// come from here, NOT from MatchData, whose mode/timestamp fields are
+// declared by the parser but always empty on disk (they're encoded in the
+// filename instead).
 type Meta struct {
 	File        string
 	Stem        string
@@ -216,8 +215,7 @@ type Moment struct {
 }
 
 // RoundRow is one processed round context row - the join table every
-// moment attaches to. Matches analysis/moments.py's _build_rounds() row
-// shape (a different, richer shape than the input Round above).
+// moment attaches to (a richer shape than the input Round above).
 type RoundRow struct {
 	N            int         `json:"n"`
 	Start        *int        `json:"start"`
@@ -237,9 +235,10 @@ type RoundRow struct {
 	TeamSizes    map[int]int `json:"team_sizes"`
 }
 
-// Caps are feature gates: which optional filters a match can answer. See
-// analysis/moments.py's build_match_index() docstring for the full
-// rationale on each one.
+// Caps are feature gates: which optional filters a match can answer. Each
+// depends on data an older parse may lack: KillCoords on kill positions,
+// BlindPairs on blind[] rows, UtilCoords on utility positions, HasZones on
+// callout zones for the map.
 type Caps struct {
 	KillCoords bool `json:"kill_coords"`
 	BlindPairs bool `json:"blind_pairs"`
@@ -256,8 +255,8 @@ type IndexPlayer struct {
 	Rank     *int   `json:"rank"`
 }
 
-// Index is the full return value of BuildMatchIndex - matches
-// analysis/moments.py's build_match_index() return dict field-for-field.
+// Index is the full return value of BuildMatchIndex, cached per match as
+// <match>.moments.json.
 type Index struct {
 	V           int           `json:"v"`
 	Match       string        `json:"match"`
@@ -282,8 +281,7 @@ type Index struct {
 // nil store (no zone data available at all, e.g. in tests) without a
 // special case: a nil *mapzones.Store would panic on HasZones/ZoneOf, so
 // callers pass nil through this interface and BuildMatchIndex checks for
-// it once, matching Python's mapzones module's own "a map covered by
-// neither degrades to no opinion" contract.
+// it once: a map without zones degrades to "no opinion".
 type ZoneStore interface {
 	HasZones(mapName string) bool
 	ZoneOf(mapName string, x, y float64, z *float64) string

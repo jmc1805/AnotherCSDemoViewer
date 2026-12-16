@@ -310,7 +310,7 @@ func (p *parser) parseFor(ts *tokStream, line int) (node, error) {
 	return n, nil
 }
 
-// ── Expression parsing (Jinja's precedence, parser.py) ───────────────────
+// ── Expression parsing (Jinja's operator precedence) ─────────────────────
 
 type tokStream struct {
 	name string

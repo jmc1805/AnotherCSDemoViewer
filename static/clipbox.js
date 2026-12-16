@@ -14,7 +14,9 @@
  *     goes back to "show clip" and re-displays it for free rather than
  *     spending another recording,
  *   - the close control sits in the row's button strip next to
- *     preview/record, not inside the box.
+ *     preview/record, not inside the box,
+ *   - a delete control (🗑 clip) shows whenever a clip exists on disk, open
+ *     or closed; forget() puts the row back to "record" once it is gone.
  *
  * Pages own the CSS (.clip-box, .clip-video, …) - same convention as the
  * other shared UI modules.
@@ -40,7 +42,7 @@ const ClipBox = (() => {
     // Show a clip in `mount`, remembering its URL on the record button so a
     // later "show clip" can bring it back without re-recording.
     function show(mount, opts) {
-        const { url, caption, warning, saved, recordBtn, closeBtn } = opts;
+        const { url, caption, warning, saved, recordBtn, closeBtn, deleteBtn } = opts;
         if (!mount) return;
         mount.innerHTML = html(url, caption, warning, saved);
         if (recordBtn) {
@@ -49,6 +51,7 @@ const ClipBox = (() => {
             recordBtn.textContent = '🎥 re-record';
         }
         if (closeBtn) closeBtn.style.display = '';
+        if (deleteBtn) deleteBtn.style.display = '';
     }
 
     // A clip that already exists on disk: remember it on the record button
@@ -56,13 +59,14 @@ const ClipBox = (() => {
     // shouldn't start a video playing on its own; the row says "show clip"
     // and the viewer decides.
     function prime(opts) {
-        const { url, recordBtn, closeBtn } = opts;
+        const { url, recordBtn, closeBtn, deleteBtn } = opts;
         if (recordBtn) {
             recordBtn.dataset.clipUrl = url;
             recordBtn.dataset.closed = '1';
             recordBtn.textContent = '🎥 show clip';
         }
         if (closeBtn) closeBtn.style.display = 'none';
+        if (deleteBtn) deleteBtn.style.display = '';
     }
 
     function close(mount, opts) {
@@ -75,6 +79,59 @@ const ClipBox = (() => {
         if (closeBtn) closeBtn.style.display = 'none';
     }
 
+    // The clip's file is gone from disk: empty the box and offer a fresh
+    // recording. The <video> is unloaded first - a player still streaming
+    // the file is what keeps Windows from deleting it.
+    function forget(mount, opts) {
+        const { recordBtn, closeBtn, deleteBtn } = opts || {};
+        if (mount) {
+            unload(mount);
+            mount.innerHTML = '';
+        }
+        if (recordBtn) {
+            delete recordBtn.dataset.clipUrl;
+            delete recordBtn.dataset.closed;
+            delete recordBtn.dataset.clipShort;
+            recordBtn.classList.remove('clip-short');
+            recordBtn.textContent = '🎥 record';
+        }
+        if (closeBtn) closeBtn.style.display = 'none';
+        if (deleteBtn) deleteBtn.style.display = 'none';
+    }
+
+    // Stop and release every <video> under `el`, so nothing holds the file.
+    function unload(el) {
+        if (!el) return;
+        el.querySelectorAll('video').forEach(v => {
+            v.pause();
+            v.removeAttribute('src');
+            v.load();
+        });
+    }
+
+    /** "/clips/<match_id>/<file>?t=…" -> {match_id, file}, or null. */
+    function parseUrl(url) {
+        const m = /^\/clips\/([^/?#]+)\/([^/?#]+)/.exec(url || '');
+        if (!m) return null;
+        try { return { match_id: decodeURIComponent(m[1]), file: decodeURIComponent(m[2]) }; }
+        catch (e) { return null; }
+    }
+
+    // Delete recorded clip files: POST /clips/recorded/delete. Resolves with
+    // the server's answer; rejects with an Error whose message is ready to
+    // show, including a partial failure (the file was in use).
+    function deleteFiles(items) {
+        return fetch('/clips/recorded/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ items }),
+        }).then(r => r.json()).then(d => {
+            if (!d.ok) throw new Error(d.error || 'Delete failed.');
+            if (d.errors && d.errors.length) throw new Error('Could not delete: ' + d.errors.join('; '));
+            return d;
+        });
+    }
+
     // Canvas size for the 2D preview mounted beside a clip: the same
     // --clip-w / --clip-h the video uses, so the two boxes match exactly.
     function previewSize(el) {
@@ -85,5 +142,5 @@ const ClipBox = (() => {
         };
     }
 
-    return { html, show, prime, close, previewSize };
+    return { html, show, prime, close, forget, unload, parseUrl, deleteFiles, previewSize };
 })();

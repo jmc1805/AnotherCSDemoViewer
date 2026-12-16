@@ -57,8 +57,9 @@ const InstantReplay = (() => {
      */
     function getMatchData(matchFile) {
         if (!matchCache.has(matchFile)) {
-            matchCache.set(matchFile, fetch(`/data/${matchFile}`)
+            matchCache.set(matchFile, fetch(`/data/${encodeURIComponent(matchFile)}`)
                 .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
+                .then(d => { d.flashes = Match2DLogic.dedupeFlashes(d.flashes); return d; })   // older parses doubled them
                 .catch(err => { matchCache.delete(matchFile); throw err; }));
         }
         return matchCache.get(matchFile);

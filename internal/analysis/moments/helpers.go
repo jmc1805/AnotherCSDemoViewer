@@ -7,15 +7,9 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/analysis/clipwindow"
 )
 
-// roundTo mimics Python's round(x, places) - round-half-to-even, per
-// GO_MIGRATION.md's Risk #1. Duplicated locally (like internal/analysis/
-// features does) rather than importing internal/stats, keeping this
-// package dependency-free the way analysis/moments.py depends on nothing
-// but maps.py/match_summary.py/analysis.mapzones/analysis.clipwindow.
-//
-// Exact since Phase 4: the correctly rounded decimal of x's binary value,
-// ties to even - see internal/stats.RoundTo for why the old scale/round/
-// unscale version was replaced.
+// roundTo is internal/stats.RoundTo (the correctly rounded decimal of x's
+// binary value, ties to even; see its doc), duplicated locally (like
+// internal/analysis/features does) rather than importing internal/stats.
 func roundTo(x float64, places int) float64 {
 	if math.IsNaN(x) || math.IsInf(x, 0) {
 		return x
@@ -27,8 +21,8 @@ func roundTo(x float64, places int) float64 {
 	return v
 }
 
-// trimFloat1 formats a float with exactly one decimal, e.g. Python's
-// "%.1f" formatting (used in detail strings).
+// trimFloat1 formats a float with exactly one decimal ("%.1f"), for detail
+// strings.
 func trimFloat1(v float64) string {
 	return strconv.FormatFloat(v, 'f', 1, 64)
 }

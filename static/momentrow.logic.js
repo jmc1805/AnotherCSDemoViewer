@@ -39,7 +39,7 @@
         flash: 'Flash', smoke: 'Smoke', molotov: 'Molotov', he: 'HE',
         bomb_plant: 'Plant', defuse: 'Defuse',
         support: 'Support', execute: 'Execute', crossfire: 'Crossfire',
-        custom: 'Clip',
+        custom: 'Clip', zone_visit: 'Zone',
     };
 
     // How the second player relates to the subject, per kind. A death is "by"
@@ -183,6 +183,11 @@
                 + (row.clip_url ? '🎥 show clip' : '🎥 record') + '</button>');
             btns.push('<button type="button" class="clip-close-btn" data-rid="' + mid + '"'
                 + ' title="Close the in-game clip" style="display:none">✕ clip</button>');
+            // Deletes the recorded .mp4 from disk (the moment itself stays).
+            // Shown only while a clip exists; ClipBox.prime/show/forget toggle it.
+            btns.push('<button type="button" class="clip-delete-btn" data-rid="' + mid + '"'
+                + ' title="Delete the recorded clip file from disk"'
+                + (row.clip_url ? '' : ' style="display:none"') + '>🗑 clip</button>');
         }
         if (hasTick(row) && has('demo'))
             btns.push('<button type="button" class="clip-record-btn demo-jump-btn"'
@@ -200,6 +205,8 @@
         if (has('delete') && row.id != null)
             btns.push('<button type="button" class="mr-delete-btn" data-mid="' + mid + '"'
                 + ' data-id="' + esc(row.id) + '" title="Delete this saved clip">🗑</button>');
+        if (has('verdict') && hasTick(row))
+            btns.push(verdictHtml(row.verdict, idx));
 
         return '<div class="hl-item" data-idx="' + idx + '" data-mid="' + mid + '">'
             + '<div class="ow-moment">'
@@ -212,6 +219,35 @@
             + '</div>';
     }
 
-    return { TYPE_LABEL, OTHER_REL, otherRel, esc, hasWindow, hasTick,
-             captionFor, viewerUrl, typeLabel, rowHtml };
+    /**
+     * The Overwatch verdict buttons: Cheat / Legit / Unsure on one flagged
+     * moment, the active one marked from `verdict` (null = not judged). Unsure
+     * records a review and is never a label. Clicks are routed by
+     * MomentRow.wire to opts.onVerdict(index, value, group) - value is null
+     * when the active button is clicked again, which clears the verdict.
+     * See internal/webserver/momentverdicts.go.
+     */
+    const VERDICTS = [
+        { val: 'cheat', text: '✗ Cheat', title: 'This moment looks like cheating' },
+        { val: 'legit', text: '✓ Legit', title: 'This moment looks legitimate - the flag was wrong' },
+        { val: 'unsure', text: '? Unsure', title: 'Reviewed, but cannot tell - never used as a label' },
+    ];
+
+    function verdictHtml(verdict, idx) {
+        return '<span class="mr-verdict" data-idx="' + esc(idx) + '"'
+            + (verdict ? ' data-verdict="' + esc(verdict) + '"' : '') + '>'
+            + VERDICTS.map(v => '<button type="button" class="mr-verdict-btn'
+                + (verdict === v.val ? ' active-' + v.val : '') + '" data-val="' + v.val + '"'
+                + ' aria-pressed="' + (verdict === v.val) + '" title="' + esc(v.title) + '">'
+                + v.text + '</button>').join('')
+            + '</span>';
+    }
+
+    /** The value a click on `clicked` sets: null when it was already active. */
+    function nextVerdict(current, clicked) {
+        return current === clicked ? null : clicked;
+    }
+
+    return { TYPE_LABEL, OTHER_REL, VERDICTS, otherRel, esc, hasWindow, hasTick,
+             captionFor, viewerUrl, typeLabel, rowHtml, verdictHtml, nextVerdict };
 }));

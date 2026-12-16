@@ -314,7 +314,7 @@
         return out;
     }
 
-    // Bullets cut thin tunnels through a smoke. PROVISIONAL, NOT MEASURED:
+    // Bullets cut thin tunnels through a smoke. PROVISIONAL, not measured:
     // no Valve file states how long a tunnel stays open or how wide it is,
     // and a clip recorded in CS2 is how these two should be pinned down
     // (the way the plant/defuse durations were). Until then they are

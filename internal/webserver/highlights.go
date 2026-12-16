@@ -37,7 +37,7 @@ func (s *Server) readMatchBytes(fname string) ([]byte, error) {
 	return raw, nil
 }
 
-// withClipURLs is _with_clip_urls(): attach clip_url (and clip_short) to
+// withClipURLs attaches clip_url (and clip_short) to
 // every row whose clip is already on disk. Computed per request, never
 // cached - a clip recorded after a cache filled must still show up.
 func (s *Server) withClipURLs(rows []*pyval.Dict, playerName string) []any {
@@ -119,7 +119,7 @@ func (s *Server) handlePlayerHighlights(w http.ResponseWriter, r *http.Request, 
 			s.fail(w, r, err) // os.path.getmtime raising inside the fingerprint
 			return
 		}
-		fp.WriteString(f + "\x00" + itoa64(info.ModTime().Unix()) + "\x01")
+		fp.WriteString(f + "\x00" + itoa64(info.ModTime().UnixNano()) + "\x01")
 	}
 	fingerprint := fp.String()
 

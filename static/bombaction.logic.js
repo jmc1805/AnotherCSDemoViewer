@@ -42,9 +42,9 @@
     };
 
     // CS2 durations, IN TICKS, because that is the unit the demo actually
-    // carries and every one of these was MEASURED from it - not transcribed
+    // carries and every one of these was measured from it - not transcribed
     // from a wiki. measure() below is the tool; two re-parsed matches
-    // (de_mirage 2026-06-16, de_dust 2026-06-13) gave:
+    // (de_mirage, de_dust) gave:
     //
     //   plant           200 ticks in 20 of 21 completed plants (one 201,
     //                   one 199 - a frame either side of the boundary)

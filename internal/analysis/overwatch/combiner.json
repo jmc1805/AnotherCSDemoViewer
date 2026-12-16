@@ -1,0 +1,23 @@
+{
+ "weights": {
+  "blind_kill_rate": 0.7347,
+  "first_bullet_hs": 1.7252,
+  "flick_sniper": 0.343,
+  "hits_moving": 0.3726,
+  "hs_rate": 0.5741,
+  "kill_model_rate": 1.8822,
+  "missing_badness": 1.1415,
+  "pitch_corr": 1.3116,
+  "reaction_ms": 1.6929,
+  "settle_rifle": 0.8806,
+  "settle_signflips": 1.0238,
+  "settle_smooth": 1.013,
+  "settle_sniper": 0.6267,
+  "smoke_kill_rate": 0.6783,
+  "wallbang_rate": 0.9997
+ },
+ "default_weight": 1.0,
+ "trained_on": "CS2CD, all 795 matches: 2671 player-matches with >= 15 kills (545 cheater), kill_model_rate cross-fitted",
+ "lam": 20,
+ "note": "Learned weights (flick_speed/flick_rifle are context-only, so unweighted). lam 20 on the full corpus is the shrinkage cross-fitting validated (lam 10 on each half). Held out: cheaters elevated-or-high 63% -> 70%, clean 5.6% -> 5.9%."
+}

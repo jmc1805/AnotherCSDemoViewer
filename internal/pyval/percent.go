@@ -10,8 +10,8 @@ import (
 // PercentFormat is Python's `format % args` for the conversions the
 // templates use ('%.1f', '%.0f', '%d', '%s', '%%') plus the rest of the
 // common numeric set, with Python's flags/width/precision. It returns an
-// error where Python raises TypeError (e.g. '%.2f' % None), because a
-// template that does that must fail the render the same way Flask does.
+// error where Python raises TypeError (e.g. '%.2f' % None), so a template
+// that does that fails its render instead of printing garbage.
 func PercentFormat(format string, args []any) (string, error) {
 	var b strings.Builder
 	ai := 0

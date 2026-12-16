@@ -101,6 +101,14 @@
             <dt>Total match data</dt><dd>{{ '%.1f'|format(info.total_bytes / 1048576) }} MB (brotli at rest)</dd>
             <dt>Data directory</dt><dd>{{ info.data_dir }}</dd>
         </dl>
+        {% if info.can_quit %}
+        <p class="hint">
+            The app is running in your browser with no window of its own. Closing this tab
+            leaves it running; stop it here.
+            <button type="button" id="quit-app" class="cp-btn">Stop the app</button>
+            <span id="quit-status"></span>
+        </p>
+        {% endif %}
     </div>
     <div class="card">
         <h3>Features</h3>
@@ -220,11 +228,13 @@
                 {%- else %}not configured{% endif %}
             </span>
         </p>
+        <p class="hint">Recorded clips and the original demo files are managed on the
+            <a class="rlink" href="/media">Media &amp; demos</a> page.</p>
     </div>
     <div class="card">
         <h3>UI Asset Extraction</h3>
         <p class="hint">
-            Offline tool (tools/extract_ui_assets.*) that uses Source2Viewer-CLI 
+            Offline tool (tools/assets/extract_ui_assets.*) that uses Source2Viewer-CLI 
             to extract UI assets (skill groups, map icons, equipment) directly 
             from CS2's .vpk files into static files. Requires the CS2 game directory
             configured above. Run it here or via terminal-both use the saved path
@@ -306,7 +316,7 @@
                 <ol>
                     <li>Set up the CS2 directory and Source2Viewer-CLI in the card above,
                         then press <em>Extract now</em>. Or run
-                        <code>tools/extract_ui_assets.sh</code> (<code>.ps1</code> on Windows)
+                        <code>tools/assets/extract_ui_assets.sh</code> (<code>.ps1</code> on Windows)
                         from a terminal in a checkout of this app.</li>
                     <li>That fills <code>static/assets/</code> with five folders:
                         {% for k in asset_kinds %}<code>{{ k }}</code>{{ ', ' if not loop.last }}{% endfor %}.</li>
@@ -374,6 +384,16 @@ function enablePathPickers() {
 }
 if (window.pywebview && window.pywebview.api && window.pywebview.api.pick_folder) enablePathPickers();
 else window.addEventListener('pywebviewready', enablePathPickers, { once: true });
+
+// Browser fallback only (the server registers /app/quit and renders the
+// button only then): stop the app, which has no window to close.
+const quitBtn = document.getElementById('quit-app');
+if (quitBtn) quitBtn.addEventListener('click', () => {
+    quitBtn.disabled = true;
+    fetch('/app/quit', { method: 'POST' })
+        .then(() => { document.getElementById('quit-status').textContent = 'Stopped. You can close this tab.'; })
+        .catch(e => { quitBtn.disabled = false; console.error('stop failed', e); });
+});
 
 function cs2dirStatus(d) {
     const el = document.getElementById('cs2dir-status');
@@ -693,6 +713,11 @@ document.getElementById('s2v-save').addEventListener('click', () => {
         }),
     }).then(r => r.json()).then(d => {
         const el = document.getElementById('s2v-status');
+        if (d.ok === false) {
+            el.className = 'no';
+            el.textContent = d.error || 'not saved';
+            return;
+        }
         el.className = d.source2viewer_cli ? 'yes' : 'no';
         el.textContent = d.source2viewer_cli ? 'configured' : 'not configured';
         document.getElementById('s2v-path').value = d.source2viewer_cli || '';

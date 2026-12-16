@@ -22,17 +22,16 @@
             --text:      #c8d4e0;
             /* Secondary/tertiary text. These are TEXT colours, not border
                colours (--border/--border-hi are those), so they are tuned for
-               how READABLE they are, not for how quiet they look. The values
-               before those (#4a5a70 / #2a3545) came in at 2.8:1 and 1.6:1,
-               which is why every hint, sub-label and caption on the site read
-               as unreadably dark.
+               how READABLE they are, not for how quiet they look: border-dark
+               values (#4a5a70 / #2a3545, 2.8:1 and 1.6:1) leave every hint,
+               sub-label and caption unreadably dark.
 
                They are tuned against the WHOLE surface ramp, not just --bg -
-               that is what moved --dimmer up from #6b7d95. The lifted surfaces
+               that is why --dimmer is above #6b7d95. The lifted surfaces
                cost secondary text contrast (a caption sits on --panel or
-               --elev, not on the page ground), and at the old value --dimmer
-               measured 3.8:1 on --panel and 3.3:1 on --elev, i.e. under AA on
-               exactly the surfaces it is most often used on. Worst case now:
+               --elev, not on the page ground): at #6b7d95 --dimmer measures
+               3.8:1 on --panel and 3.3:1 on --elev, i.e. under AA on exactly
+               the surfaces it is most often used on. Worst case now:
                --dim 5.3:1 and --dimmer 4.6:1, both on --elev. If you ever lift
                the ramp again, re-check these two against the TOP of it. */
             --dim:       #8fa2ba;
@@ -42,18 +41,17 @@
             /* ── Surfaces & elevation ────────────────────────────────────
                --bg / --surface / --panel / --elev is a four-step tonal ramp,
                and the steps are sized in PERCEIVED lightness (CIELAB L*), not
-               in hex distance. The old ramp stepped ~2.5 L* per surface, at or
-               below the just-noticeable threshold on a ground this dark - so
-               the fills separated nothing and a 1px border was doing 100% of
-               the structural work on all ~100 shells. That is what made the UI
-               read as a grid of cages.
+               in hex distance. Steps of ~2.5 L* are at or below the
+               just-noticeable threshold on a ground this dark - the fills
+               separate nothing and a 1px border does all the structural work,
+               so the UI reads as a grid of cages.
 
-               The ramp now steps ~5-6 L*, which is why a shell can drop its
-               border and still read as a surface. The load-bearing detail: the
-               new --panel sits at L* 13.1, exactly where the OLD --border sat
-               (13.2). A surface is now as visible as the line that used to
-               outline it. --border/--border-hi were lifted to match, or they
-               would have vanished into --panel.
+               The ramp steps ~5-6 L*, which is why a shell can drop its border
+               and still read as a surface. The load-bearing detail: --panel
+               sits at L* 13.1, about where a border line would sit, so
+               a surface is as visible as an outline would be. --border/
+               --border-hi are lifted to match, or they would vanish into
+               --panel.
 
                Re-tune with a colour tool, never by eye: two dark tones can look
                a step apart and measure identical. */
@@ -313,6 +311,10 @@
     {% endif %}
     <div class="rail-spacer"></div>
     <div class="rail-items" style="flex:0" role="navigation">
+        <a class="rail-item {% if nav_active == 'media' %}active{% endif %}" data-nav="media"
+           href="/media" data-label="Media &amp; demos" title="Media &amp; demos - recorded clips and demo files">
+            <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M7 5v4M12 5v4M17 5v4"/><polygon points="10.5,12 14.5,14.5 10.5,17"/></svg>
+        </a>
         <a class="rail-item {% if nav_active == 'settings' %}active{% endif %}" data-nav="settings"
            href="/settings" data-label="Settings" title="Settings">
             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.2 5.2l2.1 2.1M16.7 16.7l2.1 2.1M18.8 5.2l-2.1 2.1M7.3 16.7l-2.1 2.1"/></svg>

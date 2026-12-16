@@ -1,16 +1,11 @@
-// Package jinja renders this repo's Jinja2 templates (templates/*.html)
-// from Go, per GO_MIGRATION.md's Phase 4, so the Go server can serve the
-// exact same template files the Flask server does.
+// Package jinja renders this repo's Jinja2-syntax templates
+// (templates/*.html).
 //
-// WHY NOT html/template (the design departure this phase records):
-// GO_MIGRATION.md §3.2 planned to mirror each template in html/template,
-// but §7 also states that every file under templates/ stays byte-identical
-// and unmodified. Both cannot hold - html/template cannot read `{% extends
-// %}`, `{{ x|tojson }}` or `'%.1f'|format(v)` - and keeping a second copy
-// of 7,600 lines of templates in another syntax would give every future
-// template edit two places to land during the coexistence window. So this
-// package implements the subset of Jinja the templates actually use, with
-// Python semantics, and the templates stay the single source of truth.
+// Why not html/template: it cannot read `{% extends %}`, `{{ x|tojson }}`
+// or `'%.1f'|format(v)`, and rewriting thousands of lines of templates in
+// another syntax buys nothing. So this package implements the subset of
+// Jinja the templates actually use, with Jinja's (Python) value semantics
+// from internal/pyval.
 //
 // The supported subset (everything grep finds in templates/, plus the
 // obvious neighbours):
@@ -29,13 +24,13 @@
 //	methods     dict.items/keys/values/get, str.replace/lower/upper/strip/
 //	            startswith/endswith/split
 //
-// Semantics follow Flask's environment: autoescape on, markupsafe's
-// escaping (&<>"' -> &amp; &lt; &gt; &#34; &#39;), the default Undefined
-// (renders empty, is falsy, iterates empty, has length 0, and raises on
-// attribute access, arithmetic, ordering and numeric formatting), Python
-// truthiness, int/float distinction, str()/repr() of floats, and `tojson`
-// written by Flask's JSON provider. Anything outside the subset is a parse
-// error at load time rather than a silently different render.
+// Semantics: autoescape on, markupsafe's escaping (&<>"' -> &amp; &lt;
+// &gt; &#34; &#39;), the default Undefined (renders empty, is falsy,
+// iterates empty, has length 0, and raises on attribute access,
+// arithmetic, ordering and numeric formatting), Python truthiness,
+// int/float distinction, str()/repr() of floats, and `tojson` in the
+// pyval.FlaskTemplate format. Anything outside the subset is a parse error
+// at load time rather than a silently different render.
 package jinja
 
 import (

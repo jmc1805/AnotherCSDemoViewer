@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/andybalholm/brotli"
 	"github.com/cs2viewer/demoinfocs/internal/analysis/overwatch"
 	"github.com/cs2viewer/demoinfocs/internal/analysis/utilityrating"
+	"github.com/cs2viewer/demoinfocs/internal/demofile"
 	"github.com/cs2viewer/demoinfocs/internal/jsonio"
 	"github.com/cs2viewer/demoinfocs/internal/procutil"
 	"github.com/cs2viewer/demoinfocs/internal/pyval"
@@ -31,9 +33,9 @@ import (
 
 // ── Parse progress ───────────────────────────────────────────────────────
 //
-// The weights are MEASURED, not picked (see app.py and CLAUDE.md's "Upload
-// progress" section): three corpus demos split the parser's wall time
-// 68/30/2 across parse/chunks/encode, plus ~4% of the app's own save work.
+// The weights are measured, not picked: three demos split the parser's wall
+// time 68/30/2 across parse/chunks/encode, plus ~4% of the app's own save
+// work.
 
 type stageWeight struct {
 	name   string
@@ -53,8 +55,8 @@ const (
 	parseTimeout   = 300 * time.Second
 )
 
-// pyMin/pyMax are Python's two-argument min()/max(): the first argument
-// wins unless the second compares strictly smaller/larger, which is what
+// pyMin/pyMax: the first argument wins unless the second compares strictly
+// smaller/larger, which is what
 // decides the result for a NaN (math.Min would propagate it).
 func pyMin(a, b float64) float64 {
 	if b < a {
@@ -70,7 +72,7 @@ func pyMax(a, b float64) float64 {
 	return a
 }
 
-// overallProgress is _overall_progress(): the weighted 0..1 across the
+// overallProgress is the weighted 0..1 across the
 // pipeline, ok=false for a stage the table does not know (so a parser that
 // grows a stage leaves the bar where it is instead of jumping to zero).
 func overallProgress(stage string, frac float64) (float64, bool) {
@@ -85,7 +87,7 @@ func overallProgress(stage string, frac float64) (float64, bool) {
 }
 
 // parseJob is one /process job. The wire shape is wire(); started is the
-// job's own bookkeeping and never leaves the server (app.py's "_" keys).
+// job's own bookkeeping and never leaves the server.
 type parseJob struct {
 	state    string
 	match    any
@@ -116,7 +118,7 @@ type jobRegistry struct {
 
 func newJobRegistry() *jobRegistry { return &jobRegistry{jobs: map[string]*parseJob{}} }
 
-// setProgress is _set_job_progress(): monotonic, with a smoothed ETA.
+// setProgress records a job's progress: monotonic, with a smoothed ETA.
 func (reg *jobRegistry) setProgress(id, stage string, frac float64) {
 	overall, ok := overallProgress(stage, frac)
 	if !ok {
@@ -155,7 +157,10 @@ func newJobID() string {
 
 // ── secure_filename ──────────────────────────────────────────────────────
 
-// secureFilename is werkzeug.utils.secure_filename.
+// secureFilename reduces an uploaded name to a safe plain filename: ASCII
+// only (accents decomposed first), separators and whitespace runs become
+// "_", only [A-Za-z0-9_.-] survive, leading/trailing "._" are trimmed, and a
+// Windows device name gets a "_" prefix. May return "".
 func secureFilename(name string) string {
 	name = norm.NFKD.String(name)
 	var ascii strings.Builder
@@ -224,8 +229,14 @@ func (s *Server) handleProcess(w http.ResponseWriter, r *http.Request, _ map[str
 					"rename the demo (letters, digits, - _ .) and upload it again.")
 				return
 			}
-			demoPath = filepath.Join(s.cfg.DemosDir, demoFilename)
-			if err := saveStream(demoPath, part); err != nil {
+			if !strings.HasSuffix(strings.ToLower(demoFilename), ".dem") {
+				// Only demos are stored. Anything else would sit in the data
+				// folder under its own name, ready to be pointed at.
+				s.jsonError(w, http.StatusBadRequest, "Only CS2 demo files (.dem) can be uploaded.")
+				return
+			}
+			savedAs, err := saveUpload(s.cfg.DemosDir, demoFilename, part)
+			if err != nil {
 				// A reload, a closed tab or a dropped connection lands here.
 				// It is not an exception and the socket is already gone, so
 				// log a notice and stop rather than dressing it up as a 500.
@@ -235,21 +246,18 @@ func (s *Server) handleProcess(w http.ResponseWriter, r *http.Request, _ map[str
 					s.logger.Printf("upload of %s aborted by the client: %v", demoFilename, err)
 					return
 				}
-				// The demo on disk is open elsewhere AND the upload is a
-				// different file (an identical one is accepted by saveStream),
-				// so it cannot be replaced yet. Say so, as a 409 the queue row
-				// can show, rather than a 500 page the client cannot parse.
-				if errors.Is(err, errDestinationBusy) {
-					s.logger.Printf("upload of %s: %v", demoFilename, err)
-					s.jsonError(w, http.StatusConflict, "A different demo named "+demoFilename+
-						" is already on disk and open in another program - its own parse or "+
-						"Overwatch pass still running, a clip recording, or an antivirus scan - "+
-						"so it can't be replaced right now. Wait for the queue to finish and "+
-						"upload it again. Nothing was overwritten.")
-					return
-				}
 				s.fail(w, r, err)
 				return
+			}
+			if savedAs != demoFilename {
+				s.logger.Printf("upload of %s: a different demo already has that name - saved as %s",
+					demoFilename, savedAs)
+			}
+			demoFilename, demoPath = savedAs, filepath.Join(s.cfg.DemosDir, savedAs)
+			// An identical re-upload of a demo already stored compressed
+			// writes nothing: parse the stored "x.dem.zst".
+			if real := demofile.Resolve(demoPath); real != "" {
+				demoPath = real
 			}
 			saved = true
 		case part.FormName() == "demo_mtime" && part.FileName() == "" && !haveMtime:
@@ -296,22 +304,20 @@ func isASCIIDigits(s string) bool {
 // the destination, renamed over it only once the whole body has arrived.
 //
 // This is not tidiness, it is the difference between a failed upload and lost
-// data. The first version called os.Create(path) and streamed straight into it,
-// and os.Create truncates its target on the spot - so an upload that died
-// part-way destroyed whatever was already there. On 2026-09-18 that emptied
-// every demo in data/demos/ at once: a parallel upload queue of 24 re-uploads
-// was interrupted about a megabyte in, and all 24 files had already been
-// truncated before a byte of the replacement landed. ~4.5 GB down to 17 MB.
+// data. os.Create truncates its target on the spot, so streaming straight
+// into the destination lets an upload that dies part-way destroy whatever
+// was already there: a parallel queue of 24 re-uploads interrupted about a
+// megabyte in would leave all 24 demos truncated before a byte of the
+// replacement landed.
 //
 // A demo is the one artifact this app cannot regenerate - every match JSON,
 // chunk and cache derives FROM it - so the write has to be atomic, for the same
-// reason demo_map.json is (see the desktop section of CLAUDE.md). An aborted
-// upload must be a no-op.
+// reason demo_map.json is. An aborted upload must be a no-op.
 //
 // The temporary file goes in the destination's own directory, not TEMP: a
-// rename is only atomic within a filesystem, and the parse worker already
-// learned that lesson the other way round when moving the chunks dir needed a
-// copy-and-delete fallback across devices. os.Rename replaces an existing
+// rename is only atomic within a filesystem (the parse worker's chunks-dir
+// move needs a copy-and-delete fallback across devices for the same
+// reason). os.Rename replaces an existing
 // destination on Windows too (Go passes MOVEFILE_REPLACE_EXISTING).
 //
 // A process killed mid-upload leaves its `.part-*` behind, since no deferred
@@ -330,13 +336,12 @@ var uploadBufPool = sync.Pool{New: func() any {
 // streaming, since os.CreateTemp names never collide with an older one.
 const stalePartAge = time.Hour
 
-// sweepStaleUploads removes .part-* files abandoned by a killed process.
-// Measured on this machine 2026-09-19: 1.02 GB across 4 files, none of which
-// anything would ever have cleaned up.
+// sweepStaleUploads removes .part-* files abandoned by a killed process;
+// nothing else would ever clean them up, and they can be gigabytes.
 func (s *Server) sweepStaleUploads() (n int, bytes int64) {
 	cutoff := time.Now().Add(-stalePartAge)
 	for _, name := range readDirNamesOrNil(s.cfg.DemosDir) {
-		if !strings.Contains(name, ".dem.part-") {
+		if !strings.Contains(strings.ToLower(name), ".dem.part-") {
 			continue
 		}
 		p := filepath.Join(s.cfg.DemosDir, name)
@@ -353,37 +358,61 @@ func (s *Server) sweepStaleUploads() (n int, bytes int64) {
 	return n, bytes
 }
 
+// parseTempPrefix names the parser's output in the OS temp dir (the JSON,
+// and its "_chunks" dir beside it), so the startup sweep can tell ours from
+// anything else there.
+const parseTempPrefix = "cs2viewer-parse-"
+
+// Close cancels every running subprocess. The server stays usable for
+// requests already in flight, but anything they start fails at once.
+func (s *Server) Close() { s.stop() }
+
+// sweepStaleTemps removes temp output a killed process left behind: parser
+// output in the OS temp dir, and half-written "<file>.<hex>.tmp" files from
+// jsonio.TempPath in the data dirs. Only files older than stalePartAge go,
+// so a second instance's work in progress is safe.
+func (s *Server) sweepStaleTemps() {
+	cutoff := time.Now().Add(-stalePartAge)
+	old := func(p string) bool {
+		info, err := os.Stat(p)
+		return err == nil && info.ModTime().Before(cutoff)
+	}
+	tmpDir := os.TempDir()
+	for _, name := range readDirNamesOrNil(tmpDir) {
+		if strings.HasPrefix(name, parseTempPrefix) {
+			if p := filepath.Join(tmpDir, name); old(p) {
+				_ = os.RemoveAll(p)
+			}
+		}
+	}
+	for _, dir := range []string{s.cfg.ProcessedDir, s.cfg.OverwatchRawDir, s.cfg.AnalysisDataDir} {
+		for _, name := range readDirNamesOrNil(dir) {
+			if tempNameRe.MatchString(name) {
+				if p := filepath.Join(dir, name); old(p) {
+					_ = os.Remove(p)
+				}
+			}
+		}
+	}
+}
+
+var tempNameRe = regexp.MustCompile(`\.[0-9a-f]{12}\.tmp$`)
+
 func saveStream(path string, src io.Reader) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".part-*")
+	name, err := streamToTemp(path, src)
 	if err != nil {
 		return err
 	}
-	name := tmp.Name()
 	// Every failure path below must leave nothing behind; after a successful
 	// rename there is nothing left to remove and the error is moot.
 	defer func() { _ = os.Remove(name) }()
-
-	// A demo is hundreds of MB and io.Copy's default buffer is 32 KB, which
-	// costs ~9,000 multipart.Part reads (each re-running boundary scanning)
-	// and as many writes for a 280 MB upload. 1 MB is the same work in ~1/32
-	// the calls; the buffer is pooled because the upload queue is concurrent.
-	buf := uploadBufPool.Get().(*[]byte)
-	_, err = io.CopyBuffer(tmp, src, *buf)
-	uploadBufPool.Put(buf)
-	if err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
 	err = renameOnto(name, path)
 	// A blocked rename onto a file with IDENTICAL bytes is not a failure:
 	// there is nothing to replace. This is the ordinary case, not a corner -
 	// picking a demo from data/demos/ itself to re-process it makes the
 	// browser hold the destination open for reading for the whole upload, so
-	// on Windows the rename can never land (reproduced 2026-09-19: 409 from
-	// inside demos/, 200 for the same bytes from any other folder). Reading
+	// on Windows the rename can never land (reproduced: 409 from inside
+	// demos/, 200 for the same bytes from any other folder). Reading
 	// the destination to compare is allowed while it is open for reading.
 	if errors.Is(err, errDestinationBusy) {
 		if same, cmpErr := sameContent(name, path); cmpErr == nil && same {
@@ -391,6 +420,95 @@ func saveStream(path string, src io.Reader) error {
 		}
 	}
 	return err
+}
+
+// streamToTemp copies src into a new temporary file beside path and returns
+// its name; on an error nothing is left behind. The caller owns the file.
+func streamToTemp(path string, src io.Reader) (string, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".part-*")
+	if err != nil {
+		return "", err
+	}
+	name := tmp.Name()
+	// A demo is hundreds of MB and io.Copy's default buffer is 32 KB, which
+	// costs ~9,000 multipart.Part reads (each re-running boundary scanning)
+	// and as many writes for a 280 MB upload. 1 MB is the same work in ~1/32
+	// the calls; the buffer is pooled because the upload queue is concurrent.
+	buf := uploadBufPool.Get().(*[]byte)
+	_, err = io.CopyBuffer(tmp, src, *buf)
+	uploadBufPool.Put(buf)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(name)
+		return "", err
+	}
+	return name, nil
+}
+
+// uploadNameMu serialises saveUpload's choice of name: the upload queue is
+// concurrent, and two same-named demos arriving together is exactly the case
+// it has to get right.
+var uploadNameMu sync.Mutex
+
+// maxUploadNameSuffix bounds saveUpload's search for a free name.
+const maxUploadNameSuffix = 1000
+
+// saveUpload saves an uploaded demo into dir under name or - when a DIFFERENT
+// demo already has that name - under the first free "<stem>-N<ext>", and
+// returns the name it used. It never replaces a demo on disk.
+//
+// Replacing would silently break matches: pro demos are named after the
+// series ("faze-vs-navi-junior-m2-nuke.dem"), so two series between the
+// same teams collide. The first match's 2D replay would still work from its
+// parsed data, but recording and watch-in-CS2 would open the other match's
+// demo, seek past its end and come back with an empty clip.
+//
+// An identical demo under the same name is the same demo - re-processing one
+// is ordinary - so it keeps that name and the file on disk stays as it is.
+// Comparing rather than renaming over it also means a re-upload picked from
+// data/demos itself, which the browser holds open, needs no rename Windows
+// would refuse (see saveStream and renameOnto).
+func saveUpload(dir, name string, src io.Reader) (string, error) {
+	tmp, err := streamToTemp(filepath.Join(dir, name), src)
+	if err != nil {
+		return "", err
+	}
+	// After a successful rename there is nothing left to remove.
+	defer func() { _ = os.Remove(tmp) }()
+
+	uploadNameMu.Lock()
+	defer uploadNameMu.Unlock()
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	for i := 1; i <= maxUploadNameSuffix; i++ {
+		candidate := name
+		if i > 1 {
+			candidate = fmt.Sprintf("%s-%d%s", stem, i, ext)
+		}
+		dst := filepath.Join(dir, candidate)
+		// The name is taken by the demo stored plain OR compressed.
+		existing := demofile.Resolve(dst)
+		if existing == "" {
+			if _, err := os.Stat(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "", err
+			}
+			if err := renameOnto(tmp, dst); err != nil {
+				return "", err
+			}
+			return candidate, nil
+		}
+		same, err := demofile.SameContent(tmp, existing)
+		if err != nil {
+			return "", err
+		}
+		if same {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("no free name for %s: %s-2%s to %s-%d%s are all other demos",
+		name, stem, ext, stem, maxUploadNameSuffix, ext)
 }
 
 // sameContent reports whether two files hold exactly the same bytes: sizes
@@ -455,7 +573,7 @@ var renameRetryWaits = []time.Duration{
 // renameOnto renames from over to, retrying briefly.
 //
 // WINDOWS CANNOT REPLACE OR MOVE A FILE THAT ANY PROCESS HOLDS OPEN, and both
-// of the usual workarounds were measured to fail (2026-09-18, Go 1.24):
+// of the usual workarounds were measured to fail:
 //
 //   - os.Rename onto a destination another process has merely os.Open'd for
 //     READING fails with "Access is denied" - MoveFileEx(REPLACE_EXISTING) has
@@ -531,11 +649,12 @@ func (s *Server) handleProcessStatus(w http.ResponseWriter, r *http.Request, p m
 	s.writeJSON(w, http.StatusOK, out)
 }
 
-// runParser is _run_parser(): stream the parser's PROGRESS lines into the
-// job, drain stderr on its own goroutine (an unread stderr pipe deadlocks
-// against the stdout loop), and kill it at the 300 s limit.
+// runParser streams the parser's PROGRESS lines into the job and kills it at
+// the parseTimeout limit. Stderr goes to a buffer exec drains on its own
+// goroutine and finishes before Wait returns, so reading it is race-free;
+// WaitDelay keeps a stuck pipe from blocking Wait.
 func (s *Server) runParser(argv []string, jobID string) (int, string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), parseTimeout)
+	ctx, cancel := context.WithTimeout(s.baseCtx, parseTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.SysProcAttr = procutil.SysProcAttr()
@@ -543,19 +662,12 @@ func (s *Server) runParser(argv []string, jobID string) (int, string, error) {
 	if err != nil {
 		return 0, "", err
 	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return 0, "", err
-	}
+	var stderrBuf strings.Builder
+	cmd.Stderr = &stderrBuf
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
 		return 0, "", err
 	}
-	var stderrBuf strings.Builder
-	drained := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(&stderrBuf, stderrPipe)
-		close(drained)
-	}()
 	reader := bufio.NewReader(stdout)
 	for {
 		line, err := reader.ReadString('\n')
@@ -570,11 +682,10 @@ func (s *Server) runParser(argv []string, jobID string) (int, string, error) {
 			break
 		}
 	}
-	select {
-	case <-drained:
-	case <-time.After(5 * time.Second):
-	}
 	werr := cmd.Wait()
+	if errors.Is(werr, exec.ErrWaitDelay) {
+		werr = nil // exited cleanly; only a grandchild still held stderr
+	}
 	if ctx.Err() != nil {
 		return 0, "", fmt.Errorf("Parser timed out after %ds", int(parseTimeout.Seconds()))
 	}
@@ -594,25 +705,25 @@ func parsePyFloat(s string) (float64, error) {
 	return strconv.ParseFloat(strings.ReplaceAll(strings.TrimSpace(s), "_", ""), 64)
 }
 
-// parseWorker is _parse_worker(): run the parser, then move its output into
-// place under a collision-free match id and kick off the post-parse work.
+// parseWorker runs the parser, then moves its output into place under a
+// collision-free match id and kicks off the post-parse work.
 // parseConcurrency is how many demos may be parsed at once, and
 // backgroundConcurrency how many post-parse passes may run beside them.
 //
-// MEASURED 2026-09-19 on the machine this was written for (Ryzen 5 9600X, 6
-// physical cores / 12 logical, 31 GB RAM): one parse of a 263 MB demo peaks at
-// ~2.4 GB working set, and c.tickData - ~150k ticks x 10 PlayerTick, each with
-// its own Inventory slice - is what dominates it. The upload queue fires every
-// selected file at once (Promise.all in preprocessor.html), so before this an
-// upload of 24 demos asked for 24 simultaneous parses: ~58 GB against 31 GB of
-// RAM, plus 24 cmd/overwatch subprocesses each re-reading its own demo. That
-// does not merely thrash - it makes every parse's wall clock several times
-// longer, which is how a healthy parse gets killed by the 300 s parseTimeout.
+// Measured on a 6-core / 12-thread machine with 31 GB RAM: one parse of a
+// 263 MB demo peaks at ~2.4 GB working set, and c.tickData - ~150k ticks x 10
+// PlayerTick, each with its own Inventory slice - is what dominates it. The
+// browser bounds uploads, not parses, so unbounded, an upload of 24 demos
+// asks for 24 simultaneous parses: ~58 GB against 31 GB of RAM, plus 24 cmd/overwatch
+// subprocesses each re-reading its own demo. That does not merely thrash -
+// it makes every parse's wall clock several times longer, which is how a
+// healthy parse gets killed by the 300 s parseTimeout.
 //
-// NumCPU/4 is 3 here: ~7 GB of parses against 6 physical cores, leaving room
-// for the background passes, the browser and the OS. It is deliberately not
-// NumCPU - a parse is single-threaded for ~70% of its life but its chunk stage
-// now fans out across every core, so three parses already saturate six cores.
+// NumCPU/4 is 3 there: ~7 GB of parses against 6 physical cores, leaving
+// room for the background passes, the browser and the OS. It is deliberately
+// not NumCPU - a parse is single-threaded for ~70% of its life but its chunk
+// stage fans out across every core, so three parses already saturate six
+// cores.
 func parseConcurrency() int {
 	if n := runtime.NumCPU() / 4; n > 2 {
 		return n
@@ -649,6 +760,9 @@ func (s *Server) parseWorker(jobID, demoPath, demoFilename string) {
 	}
 	s.parseJobs.mu.Unlock()
 
+	// Held until the parse and the Overwatch pass are done; the release
+	// queues the demo for compression (demostore.go).
+	release := s.holdDemo(demoPath)
 	matchID, err := s.parseAndStoreFn(jobID, demoPath, demoFilename)
 
 	s.parseJobs.mu.Lock()
@@ -662,6 +776,7 @@ func (s *Server) parseWorker(jobID, demoPath, demoFilename string) {
 	}
 	s.parseJobs.mu.Unlock()
 	if err != nil {
+		release()
 		return
 	}
 	s.updateMatchIndex(matchID + ".json")
@@ -672,9 +787,12 @@ func (s *Server) parseWorker(jobID, demoPath, demoFilename string) {
 		s.runBackground(func() {
 			s.bgSem <- struct{}{}
 			defer func() { <-s.bgSem }()
+			defer release()
 			defer s.recoverTo("Overwatch pass for "+matchID, nil)
 			s.overwatchBackground(matchID, demoPath)
 		})
+	} else {
+		release()
 	}
 	s.runBackground(func() {
 		s.bgSem <- struct{}{}
@@ -690,7 +808,7 @@ func (s *Server) parseAndStore(jobID, demoPath, demoFilename string) (matchID st
 			err = fmt.Errorf("%v", rec)
 		}
 	}()
-	tmp, err := os.CreateTemp("", "tmp*.json")
+	tmp, err := os.CreateTemp("", parseTempPrefix+"*.json")
 	if err != nil {
 		return "", err
 	}
@@ -736,7 +854,7 @@ func (s *Server) parseAndStore(jobID, demoPath, demoFilename string) (matchID st
 		if err != nil {
 			return def
 		}
-		return pyval.Str(val) // f"{value}" in app.py
+		return pyval.Str(val)
 	}
 	mapName := strField(head.MapName, "unknown")
 	mode := strField(head.Mode, "mm")
@@ -756,6 +874,16 @@ func (s *Server) parseAndStore(jobID, demoPath, demoFilename string) (matchID st
 		matchID = mapName + "_" + timestamp + "_" + mode
 	}
 	chunksDir := filepath.Join(s.cfg.ChunksDir, matchID)
+	matchBr := filepath.Join(s.cfg.ProcessedDir, matchID+".json.br")
+	// A new match that fails to save leaves nothing behind: no chunk dir
+	// without a match document. A re-process keeps the old document.
+	isNew := jsonio.Resolve(filepath.Join(s.cfg.ProcessedDir, matchID+".json")) == ""
+	saved := false
+	defer func() {
+		if !saved && isNew {
+			_ = os.RemoveAll(chunksDir)
+		}
+	}()
 	if _, err := os.Stat(chunksDir); err == nil {
 		if err := os.RemoveAll(chunksDir); err != nil {
 			return "", err
@@ -780,11 +908,16 @@ func (s *Server) parseAndStore(jobID, demoPath, demoFilename string) (matchID st
 		return entries, nil
 	}
 	s.parseJobs.setProgress(jobID, "save", 0.4)
-	// Re-encoded exactly as app.py's json.load + jsonio.dump_br writes it
-	// (key order, separators, number literals), so the stored document - and
-	// the dashboard's size column read from it - does not depend on which
-	// server parsed the demo.
-	err = writeBrotliAtomic(filepath.Join(s.cfg.ProcessedDir, matchID+".json.br"), func(w *bufio.Writer) error {
+	// The demo map is saved before the match document appears, so a listed
+	// match always knows its demo (Overwatch, clips and Watch need it).
+	demoMap.Set(matchID+".json", demoFilename)
+	if err := s.saveDemoMap(demoMap); err != nil {
+		return "", err
+	}
+	// Re-encoded in the canonical stored form (key order, separators, number
+	// literals), so the stored document - and the dashboard's size column
+	// read from it - is the same whatever produced it.
+	err = writeBrotliAtomic(matchBr, func(w *bufio.Writer) error {
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber()
 		return pyval.ReencodeObject(dec, w, map[string]bool{"mode": true, "timestamp": true},
@@ -793,18 +926,15 @@ func (s *Server) parseAndStore(jobID, demoPath, demoFilename string) (matchID st
 	if err != nil {
 		return "", err
 	}
+	saved = true
 	s.parseJobs.setProgress(jobID, "save", 0.9)
-	demoMap.Set(matchID+".json", demoFilename)
-	if err := s.saveDemoMap(demoMap); err != nil {
-		return "", err
-	}
 	return matchID, nil
 }
 
 // writeBrotliAtomic writes a brotli-compressed file through tmp + rename, at
 // jsonio's quality, with fill producing the uncompressed bytes.
 func writeBrotliAtomic(path string, fill func(w *bufio.Writer) error) error {
-	tmp := path + ".tmp"
+	tmp := jsonio.TempPath(path)
 	f, err := os.Create(tmp)
 	if err != nil {
 		return err
@@ -825,7 +955,7 @@ func writeBrotliAtomic(path string, fill func(w *bufio.Writer) error) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	return jsonio.Rename(tmp, path)
 }
 
 func pyEqualStr(v any, s string) bool {
@@ -833,8 +963,8 @@ func pyEqualStr(v any, s string) bool {
 	return ok && vs == s
 }
 
-// moveDir is shutil.move for a directory: a rename, or copy + delete when
-// the temp dir is on another filesystem (os.rename's EXDEV).
+// moveDir moves a directory: a rename, or copy + delete when the rename
+// fails (e.g. the temp dir is on another filesystem).
 func moveDir(src, dst string) error {
 	if err := os.Rename(src, dst); err == nil {
 		return nil
@@ -864,7 +994,7 @@ func copyTree(src, dst string) error {
 	})
 }
 
-// overwatchBackground is _run_overwatch_background(): extract + analyze
+// overwatchBackground runs the Overwatch extract + analyze
 // after an upload. Errors are swallowed - this must never affect the app.
 func (s *Server) overwatchBackground(matchID, demoPath string) {
 	defer func() { _ = recover() }()
@@ -880,7 +1010,8 @@ func (s *Server) overwatchBackground(matchID, demoPath string) {
 	s.updateMatchIndex(matchID + ".json")
 }
 
-// utilityBackground is _run_utility_rating_background().
+// utilityBackground computes the utility rating after an upload. Errors are
+// swallowed, as for overwatchBackground.
 func (s *Server) utilityBackground(matchID string) {
 	defer func() { _ = recover() }()
 	_, _ = utilityrating.Analyze(matchID, s.cfg.ProcessedDir, s.cfg.AnalysisDataDir, false,

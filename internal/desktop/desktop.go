@@ -1,11 +1,10 @@
-// Package desktop is the Go destination for desktop.py, per GO_MIGRATION.md's
-// Phase 7: the same web app cmd/server serves, in a native window instead of a
-// browser tab.
+// Package desktop runs the same web app cmd/server serves, in a native
+// window instead of a browser tab.
 //
-// cmd/server stays the browser path (development, LAN, tools/linuxtest); this
-// is what the packaged build (tools/builddesktop) runs, and `go run
+// cmd/server stays the browser path (development, LAN); this is what the
+// packaged build (tools/release/builddesktop) runs, and `go run
 // ./cmd/desktop` runs it from a checkout too. The order in Run below is
-// load-bearing and is desktop.py's, step for step:
+// load-bearing:
 //
 //  1. Logging first. A -H windowsgui binary has no console: os.Stdout and
 //     os.Stderr are invalid handles, so anything printed to them is lost.
@@ -25,21 +24,16 @@
 // Windows - the app opens the default browser and keeps serving, and says how
 // to stop it.
 //
-// DEPARTURES FROM desktop.py, stated rather than buried:
+// Also by design:
 //
-//   - There is no _LogStream. Python needed one because print() to a None
-//     sys.stdout no-ops and .flush() raises; Go's os.Stdout on a console-less
-//     build is merely a dead handle, and every writer this app has is either
-//     the *log.Logger below or an explicitly captured subprocess pipe.
-//   - There is no waitress thread count. Python raised waitress's default 4 to
-//     8 because a page load opens up to six connections at once; net/http
-//     serves each connection on its own goroutine, so there is no pool to
-//     size.
-//   - GUIBackendAvailable is true only on Windows. Python answered true for
-//     macOS too because pywebview has a WKWebView backend; this port has a
-//     WebView2 binding and nothing else, and the frozen Linux build already
-//     never tried a native window (GO_MIGRATION.md Phase 7). macOS is not a
-//     shipped target either way (CLAUDE.md's desktop-build table).
+//   - stdout is not redirected: on a console-less build it is merely a dead
+//     handle, and every writer this app has is either the *log.Logger below
+//     or an explicitly captured subprocess pipe.
+//   - There is no worker pool to size: a page load opens up to six
+//     connections at once, and net/http serves each on its own goroutine.
+//   - GUIBackendAvailable is true only on Windows: this build has a WebView2
+//     binding and nothing else, the Linux build never tries a native window,
+//     and macOS is not a shipped target.
 package desktop
 
 import (
@@ -53,6 +47,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/cs2viewer/demoinfocs/internal/cliprecord"
 	"github.com/cs2viewer/demoinfocs/internal/paths"
@@ -73,19 +68,19 @@ const DefaultPort = 8765
 // window at all; Run answers it with the browser fallback.
 var ErrNoWindow = errors.New("no native window is available")
 
-// LockPath and PortPath are desktop.py's LOCK_PATH and PORT_PATH.
+// LockPath and PortPath are the instance lock and the running instance's
+// port file, both in the data dir.
 func LockPath(dataDir string) string { return filepath.Join(dataDir, "desktop.lock") }
 func PortPath(dataDir string) string { return filepath.Join(dataDir, "desktop.port") }
 
-// ReadPort is read_port(): the running instance's port, or 0 for "none".
-// Garbage in the file reads as none, not as an error - desktop.py catches
-// ValueError for the same reason.
+// ReadPort returns the running instance's port, or 0 for "none". Garbage in
+// the file reads as none, not as an error.
 func ReadPort(path string) int {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0
 	}
-	// Python's int() on the stripped text: anything else is "no port".
+	// An integer after trimming; anything else is "no port".
 	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
 	if err != nil {
 		return 0
@@ -93,7 +88,7 @@ func ReadPort(path string) int {
 	return n
 }
 
-// WritePort is write_port(): atomic, so a kill between open and write cannot
+// WritePort writes atomically, so a kill between open and write cannot
 // leave a half-written port behind for the next launch to parse.
 func WritePort(port int, path string) error {
 	tmp := path + ".tmp"
@@ -103,13 +98,13 @@ func WritePort(port int, path string) error {
 	return os.Rename(tmp, path)
 }
 
-// BindSocket is bind_socket(): a listening loopback socket on `port`, or on a
+// BindSocket returns a listening loopback socket on `port`, or on a
 // free one if that is taken (logged - this session's localStorage then lives
 // under another origin).
 //
 // SO_REUSEADDR is deliberately not set here. Go's net package already sets it
 // for TCP listeners on Unix and not on Windows, which is exactly the split
-// desktop.py spells out by hand: off Windows it keeps a quick relaunch off
+// wanted: off Windows it keeps a quick relaunch off
 // TIME_WAIT's new port, and on Windows the flag would let another process take
 // a port already in use.
 func BindSocket(port int, logger *log.Logger) (net.Listener, error) {
@@ -125,7 +120,7 @@ func BindSocket(port int, logger *log.Logger) (net.Listener, error) {
 	return nil, errors.New("could not bind a loopback port")
 }
 
-// StartDir is _start_dir(): where a picker opens - the folder of whatever the
+// StartDir is where a picker opens - the folder of whatever the
 // field already holds, or "" for the platform default.
 func StartDir(current string) string {
 	current = strings.Trim(strings.TrimSpace(current), `"`)
@@ -140,6 +135,35 @@ func StartDir(current string) string {
 		return parent
 	}
 	return ""
+}
+
+// DataDirError is Run's answer when the data directory cannot be created or
+// written - a portable copy unzipped into Program Files, or an installer
+// choice on a drive that is gone. cmd/desktop shows Error() in a message box,
+// because a -H windowsgui build has nowhere else to say it.
+type DataDirError struct {
+	Dir string
+	Err error
+}
+
+func (e *DataDirError) Error() string {
+	return fmt.Sprintf("%s cannot store its data in\n\n%s\n\n(%v)\n\n"+
+		"Move the app to a folder you can write to, plug in the drive that "+
+		"folder is on, or use the installer.", Title, e.Dir, e.Err)
+}
+
+func (e *DataDirError) Unwrap() error { return e.Err }
+
+// checkWritable proves dir takes a file: MkdirAll succeeds on a read-only
+// folder that already exists, and the first write would fail much later.
+func checkWritable(dir string) error {
+	f, err := os.CreateTemp(dir, ".write-test-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	f.Close()
+	return os.Remove(name)
 }
 
 // Options are Run's inputs. Zero values are the packaged build's.
@@ -169,10 +193,18 @@ func Run(opt Options) error {
 	po := paths.DefaultOptions(opt.Root)
 	po.Frozen = opt.Packaged
 	po.BundleRoot = opt.Root
+	if opt.Packaged {
+		// A portable archive ships datadir.txt = "data"; the Windows installer
+		// writes the folder the user picked. A checkout keeps data/.
+		po.DataDir = paths.ReadDataLocation(opt.Root)
+	}
 	cfg := paths.New(po)
 
 	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
-		return err
+		return &DataDirError{Dir: cfg.DataDir, Err: err}
+	}
+	if err := checkWritable(cfg.DataDir); err != nil {
+		return &DataDirError{Dir: cfg.DataDir, Err: err}
 	}
 
 	// 1. logging
@@ -182,8 +214,8 @@ func Run(opt Options) error {
 	}
 	defer closeLog()
 	// cliprecord's jump thread prints its netcon diagnostics to os.Stderr,
-	// which a console-less build does not have. desktop.py's _LogStream
-	// catches these; this is the same catch, by the one hook that needs it.
+	// which a console-less build does not have; this hook sends them to the
+	// log instead.
 	cliprecord.SetWatchLog(func(msg string) { logger.Printf("[demo watch] %s", msg) })
 	logger.Printf("%s starting - data dir %s, packaged=%v", Title, cfg.DataDir, cfg.Frozen)
 
@@ -199,16 +231,28 @@ func Run(opt Options) error {
 	defer lock.Close()
 
 	// 3. bind, then serve
-	srv, err := webserver.New(cfg, webserver.Options{Logger: logger})
+	// A build with no window backend (Linux) serves in the browser, where an
+	// AppImage started from a file manager has no terminal to close either:
+	// Settings gets a Stop button that ends serveInBrowser's wait.
+	quit := make(chan struct{})
+	wopts := webserver.Options{Logger: logger}
+	if !GUIBackendAvailable() {
+		var once sync.Once
+		wopts.Quit = func() { once.Do(func() { close(quit) }) }
+	}
+	srv, err := webserver.New(cfg, wopts)
 	if err != nil {
 		return err
 	}
+	// Store any demo still kept as a plain .dem compressed (background).
+	srv.CompressStoredDemos()
 	ln, err := BindSocket(opt.Port, logger)
 	if err != nil {
 		return err
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	url := fmt.Sprintf("http://127.0.0.1:%d/", port)
+	defer srv.Close() // ends a parse or extraction still running when the window closes
 	httpSrv := &http.Server{Handler: srv}
 	go func() {
 		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -233,14 +277,14 @@ func Run(opt Options) error {
 		logger.Printf("no native window backend on %s - using the default browser", runtime.GOOS)
 	}
 	if !opened {
-		serveInBrowser(url, logger)
+		serveInBrowser(url, logger, quit)
 	}
 	logger.Printf("%s stopped", Title)
 	return nil
 }
 
-// showRunningInstance is show_running_instance(): another process holds the
-// lock, so this launch is only a request to look at it.
+// showRunningInstance handles a launch while another process holds the
+// lock: this launch is only a request to look at it.
 func showRunningInstance(cfg *paths.Config, logger *log.Logger) {
 	port := ReadPort(PortPath(cfg.DataDir))
 	if port == 0 {
@@ -258,10 +302,10 @@ func showRunningInstance(cfg *paths.Config, logger *log.Logger) {
 	OpenBrowser(url)
 }
 
-// serveInBrowser is serve_in_browser(): the no-window fallback - a browser tab,
+// serveInBrowser is the no-window fallback - a browser tab,
 // and a way to stop that the user can see. A packaged Windows build has no
 // console here, so a message box is the app's lifetime.
-func serveInBrowser(url string, logger *log.Logger) {
+func serveInBrowser(url string, logger *log.Logger, quit <-chan struct{}) {
 	OpenBrowser(url)
 	msg := fmt.Sprintf("%s opened in your web browser at %s\n\n"+
 		"It could not open its own window - this usually means the "+
@@ -271,7 +315,7 @@ func serveInBrowser(url string, logger *log.Logger) {
 		return
 	}
 	fmt.Printf("\n%s is running at %s and has opened in your web browser.\n"+
-		"Keep this terminal open - closing it or pressing Ctrl+C stops the app.\n\n", Title, url)
+		"Closing this terminal, pressing Ctrl+C or Settings > Stop the app stops it.\n\n", Title, url)
 	logger.Printf("serving in the browser at %s until this process is stopped", url)
-	select {} // the server goroutine is the app; Ctrl+C ends it
+	<-quit // the server goroutine is the app; Ctrl+C or Settings' Stop ends it
 }

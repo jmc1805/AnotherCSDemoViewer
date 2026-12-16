@@ -1,7 +1,7 @@
 package query
 
 // Preset is one shipped query - doubles as grammar documentation and the
-// page's empty state. Matches analysis/query.py's PRESETS entries.
+// page's empty state.
 type Preset struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -11,7 +11,7 @@ type Preset struct {
 func leaf(field, op string, v any) Node { return Node{F: field, Op: op, V: v} }
 func all(nodes ...Node) *Node           { return &Node{All: &nodes} }
 
-// Presets matches analysis/query.py's PRESETS verbatim, same order and ids.
+// Presets are the shipped queries, in display order.
 var Presets = []Preset{
 	{"opening_lost", "Opening duels lost", Spec{
 		Unit: "death", Where: all(leaf("opening", "is", true)), Sort: "recent",

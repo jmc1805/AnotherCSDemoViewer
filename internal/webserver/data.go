@@ -17,7 +17,8 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/pyval"
 )
 
-// windowsDeviceNames is werkzeug's _windows_device_files.
+// windowsDeviceNames are the reserved Windows device names (a file named
+// "CON" or "NUL.txt" is the device, not a file).
 var windowsDeviceNames = map[string]bool{
 	"CON": true, "PRN": true, "AUX": true, "NUL": true, "CONIN$": true, "CONOUT$": true,
 	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true, "COM6": true, "COM7": true, "COM8": true, "COM9": true,
@@ -26,8 +27,9 @@ var windowsDeviceNames = map[string]bool{
 	"LPT¹": true, "LPT²": true, "LPT³": true,
 }
 
-// safeJoin is werkzeug.security.safe_join(directory, untrusted): "" when
-// the untrusted part could escape the directory. It is the whole
+// safeJoin joins an untrusted relative path onto directory, or returns ""
+// when the untrusted part could escape the directory (absolute, "..",
+// a backslash or a device name on Windows). It is the whole
 // path-traversal defence of /assets/ and /static/.
 func safeJoin(directory, untrusted string) string {
 	if untrusted == "" {
@@ -61,7 +63,7 @@ func contentTypeFor(name string) string {
 	return "application/octet-stream"
 }
 
-// sendFromDirectory is flask.send_from_directory: 404 for anything that is
+// sendFromDirectory serves a file from directory: 404 for anything that is
 // not a regular file inside directory, else the file with conditional and
 // range support.
 func sendFromDirectory(w http.ResponseWriter, r *http.Request, directory, name string) {
@@ -90,9 +92,8 @@ func sendFile(w http.ResponseWriter, r *http.Request, p, contentType string) {
 	http.ServeContent(w, r, "", info.ModTime(), f)
 }
 
-// acceptsBrotli is `'br' in request.accept_encodings`. Werkzeug's Accept
-// containment ignores the quality value (so "br;q=0" counts) and "*"
-// matches anything; both are reproduced rather than "fixed".
+// acceptsBrotli reports whether Accept-Encoding names br. The quality value
+// is ignored (so "br;q=0" counts) and "*" matches anything.
 func acceptsBrotli(r *http.Request) bool {
 	for _, header := range r.Header.Values("Accept-Encoding") {
 		for _, item := range strings.Split(header, ",") {
@@ -105,7 +106,7 @@ func acceptsBrotli(r *http.Request) bool {
 	return false
 }
 
-// serveBr is _serve_br(): the stored brotli bytes with Content-Encoding: br
+// serveBr serves the stored brotli bytes with Content-Encoding: br
 // when the client advertises brotli (browsers only do on secure origins -
 // localhost qualifies, plain-HTTP LAN does not), otherwise decompressed.
 func (s *Server) serveBr(w http.ResponseWriter, r *http.Request, directory, brName, mimetype string) {
@@ -124,8 +125,8 @@ func (s *Server) serveBr(w http.ResponseWriter, r *http.Request, directory, brNa
 	}
 	raw, err := os.ReadFile(full)
 	if err != nil {
-		// open() raising outside send_from_directory is an uncaught 500 in
-		// app.py, not a 404 - kept.
+		// The file was listed but cannot be opened: a server error, not a
+		// 404.
 		s.fail(w, r, err)
 		return
 	}
@@ -159,7 +160,7 @@ func (s *Server) handleData(w http.ResponseWriter, r *http.Request, p map[string
 	writeNotFound(w)
 }
 
-// slimMatchPath is _slim_match_path(): build (once) and return the
+// slimMatchPath builds (once) and returns the
 // .slim.json.br for a match - the document without grenades[], ~95% of it -
 // or "" when the match does not exist.
 func (s *Server) slimMatchPath(filename string) (string, error) {
@@ -182,8 +183,8 @@ func (s *Server) slimMatchPath(filename string) (string, error) {
 	if strings.HasSuffix(src, ".br") {
 		r = brotli.NewReader(r)
 	}
-	// SLIM_OMIT_KEYS, dropped while streaming, and written the way
-	// jsonio.dump_br's json.dumps writes the rest.
+	// grenades[] is dropped while streaming; the rest is written in the
+	// canonical stored JSON form.
 	err = writeBrotliAtomic(dst, func(w *bufio.Writer) error {
 		dec := json.NewDecoder(r)
 		dec.UseNumber()
@@ -249,7 +250,7 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request, p map[strin
 	sendFromDirectory(w, r, s.cfg.AssetsDir, p["filename"])
 }
 
-// GET /static/<path:filename> - Flask's built-in static route.
+// GET /static/<path:filename> - the static files.
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request, p map[string]string) {
 	sendFromDirectory(w, r, s.cfg.StaticDir, p["filename"])
 }

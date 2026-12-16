@@ -1,8 +1,7 @@
 package cliprecord
 
-// Watch mode's live session (clip_record.py's _WATCH_SESSION and
-// launch_demo_at()): the CS2 this process launched, and the jumps driven into
-// it. Nothing here injects anything - CS2 is launched plain and steered over
+// Watch mode's live session: the CS2 this process launched, and the jumps
+// driven into it. Nothing here injects anything - CS2 is launched plain and steered over
 // its own TCP console (see netcon.go).
 //
 // How a click becomes a jump:
@@ -35,8 +34,8 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/pyval"
 )
 
-// watchSession is _WATCH_SESSION + _WATCH_LOCK: the CS2 this process
-// launched, keyed on its process handle rather than just its port, because
+// watchSession is the CS2 this process launched (and its lock), keyed on
+// its process handle rather than just its port, because
 // once CS2 exits the ephemeral port goes back to the OS and could belong to
 // anything.
 //
@@ -55,7 +54,7 @@ var watchSession struct {
 	gen      uint64
 }
 
-// watchSessionPort matches watch_session_port(): 0 when nothing of ours is
+// watchSessionPort is our CS2's console port; 0 when nothing of ours is
 // running. The caller holds watchSession.mu.
 func watchSessionPort() int {
 	if watchSession.proc == nil || !watchSession.proc.Running() {
@@ -318,19 +317,19 @@ func driveWatch(j *watchJob, r watchRequest) {
 	j.set(WatchDone, fmt.Sprintf("In CS2: tick %d%s, paused - press space to play.", landing, who))
 }
 
-// netconSwitchConnectTimeout is netcon_switch_demo()'s timeout=5: how long a
-// session's console gets to answer before it counts as gone.
+// netconSwitchConnectTimeout is how long a session's console gets to answer
+// before it counts as gone.
 var netconSwitchConnectTimeout = 5 * time.Second
 
-// watchLog matches _watch_log(): stderr, unbuffered, so the jump thread's
+// watchLog writes to stderr, unbuffered, so the jump thread's
 // progress reaches a log file.
 var watchLog = func(msg string) { fmt.Fprintf(os.Stderr, "[demo watch] %s\n", msg) }
 
 // SetWatchLog redirects the demo-watch jump thread's diagnostics. The desktop
 // build calls it once at startup, before anything can serve a request: linked
 // -H windowsgui it has no stderr at all, so without this the netcon progress
-// that desktop.py's _LogStream captured into app.log would simply vanish - and
-// a demo jump that silently does nothing is the failure that log exists for.
+// would never reach app.log - and a demo jump that silently does nothing is
+// the failure that log exists for.
 // The message is passed WITHOUT the "[demo watch] " prefix, so the sink can
 // apply its own.
 func SetWatchLog(f func(msg string)) {
@@ -365,7 +364,7 @@ func normcase(p string) string {
 	return pyval.Lower(strings.ReplaceAll(p, "/", `\`))
 }
 
-// LaunchDemoAt matches launch_demo_at(): put CS2 on demPath at tick from
+// LaunchDemoAt puts CS2 on demPath at tick from
 // focusPlayer's POV, reusing a CS2 this process launched whenever it can,
 // and only launching when nothing of ours is running. Returns the first
 // message and the job id whose status says how it actually went; a

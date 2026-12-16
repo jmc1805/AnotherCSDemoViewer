@@ -1,5 +1,0 @@
-{
-  "test": "TestSettingsRoundTripWithPython",
-  "request": "\nimport json, clip_record\nsys.stdout.write(json.dumps(clip_record.load_settings()))\n\u0000null",
-  "output": "{\"cs2_game_dir\": null, \"hlae_path\": \"C:\\\\HLAE\\\\HLAE.exe\", \"ffmpeg_path\": null, \"vac_risk_ack\": true, \"clip_width\": 1920, \"clip_height\": 1080, \"clip_hud\": false, \"clip_crosshair\": true}"
-}

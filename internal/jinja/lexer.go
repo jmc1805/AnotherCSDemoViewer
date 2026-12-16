@@ -13,7 +13,7 @@ import (
 // lexed in the same pass, so a string literal that happens to contain "%}"
 // cannot end its tag early.
 //
-// Whitespace control follows Jinja with Flask's settings (trim_blocks and
+// Whitespace control follows Jinja's defaults (trim_blocks and
 // lstrip_blocks off): a "-" right inside an opener strips all whitespace,
 // newlines included, from the end of the preceding text; a "-" right inside
 // a closer strips it from the start of the following text. Nothing else is

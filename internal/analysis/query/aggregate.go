@@ -17,7 +17,8 @@ type rateDef struct {
 	universe   func(a map[string]any) bool
 }
 
-// rates matches analysis/query.py's _RATES verbatim.
+// rates are the yes/no attributes reported as a percentage over the rows
+// where they apply (the last func is the denominator's filter).
 var rates = []rateDef{
 	{"hs", "Headshot %", func(a map[string]any) bool { return truthy(a["hs"]) }, hsUniverse},
 	{"opening", "Opening duel %", func(a map[string]any) bool { return truthy(a["opening"]) }, always},
@@ -27,6 +28,128 @@ var rates = []rateDef{
 	{"through_smoke", "Through smoke %", func(a map[string]any) bool { return truthy(a["through_smoke"]) }, always},
 	{"wallbang", "Wallbang %", func(a map[string]any) bool { return truthy(a["wallbang"]) }, always},
 	{"bomb_planted", "Post-plant %", func(a map[string]any) bool { return truthy(a["bomb_planted"]) }, always},
+	// Utility outcomes. The keys exist only on the kinds they describe
+	// (moments/utility.go seeds them to a real 0), so a kill query never
+	// grows these rows.
+	{"enemies_flashed", "Flash blinded enemy %", func(a map[string]any) bool { return truthy(a["enemies_flashed"]) }, always},
+	{"friends_flashed", "Team-flash %", func(a map[string]any) bool { return truthy(a["friends_flashed"]) }, always},
+	{"enabled_kills", "Flash led to kill %", func(a map[string]any) bool { return truthy(a["enabled_kills"]) }, always},
+	{"damage", "Nade did damage %", func(a map[string]any) bool { return truthy(a["damage"]) }, nadeUniverse},
+	// Smoke effect (moments/smokeeffect.go): did it face anyone, and did
+	// it make one of them give the angle up. The second rate is over the
+	// smokes that faced someone - a smoke nobody looked at had nobody to deny.
+	{"enemies_facing", "Smoke cut an enemy's angle %", func(a map[string]any) bool { return truthy(a["enemies_facing"]) }, always},
+	{"enemies_gave_up", "Enemy gave up the angle %", func(a map[string]any) bool { return truthy(a["enemies_gave_up"]) },
+		func(a map[string]any) bool { return truthy(a["enemies_facing"]) }},
+	// Zone visits: how the stay ended. Both keys exist only on zone_visit rows.
+	{"kills_here", "Got a kill from the zone %", func(a map[string]any) bool { return truthy(a["kills_here"]) }, always},
+	{"died_here", "Died in the zone %", func(a map[string]any) bool { return truthy(a["died_here"]) }, always},
+}
+
+// Computed rates - a ratio over the rows' kinds or sums rather than one
+// attribute per row, so they live outside `rates`.
+const (
+	// wonDuelKey: kill rows over kill + death rows. Rows are subject-
+	// relative, so under a player filter it is that player's duel win rate;
+	// with no subject at all every duel counts once each way (~50%).
+	wonDuelKey   = "won_duel"
+	wonDuelLabel = "Duels won %"
+	// zoneDuelKey: on zone visits, kills made from the zone over those kills
+	// plus deaths in it - every duel the player took from there.
+	zoneDuelKey   = "zone_duel"
+	zoneDuelLabel = "Duels won from the zone %"
+)
+
+// rateStat builds one RateStat with its Wilson interval, or nil when n is 0.
+func rateStat(key, label string, k, n int) *RateStat {
+	if n <= 0 {
+		return nil
+	}
+	lo, hi, ok := stats.WilsonInterval(k, n, stats.Z95)
+	var ci *[2]float64
+	if ok {
+		c := [2]float64{roundTo4(lo), roundTo4(hi)}
+		ci = &c
+	}
+	return &RateStat{Key: key, Label: label, K: k, N: n, P: float64(k) / float64(n), CI: ci}
+}
+
+// duelRate is "Duels won %" over kill and death rows (others ignored).
+func duelRate(rows []*Row) *RateStat {
+	k, n := 0, 0
+	for _, r := range rows {
+		switch r.Kind {
+		case "kill":
+			k++
+			n++
+		case "death":
+			n++
+		}
+	}
+	return rateStat(wonDuelKey, wonDuelLabel, k, n)
+}
+
+// zoneDuelRate is "Duels won from the zone %" over zone_visit rows.
+func zoneDuelRate(rows []*Row) *RateStat {
+	k, n := 0, 0
+	for _, r := range rows {
+		if r.Kind != "zone_visit" {
+			continue
+		}
+		kills := asIntQ(r.Attrs["kills_here"])
+		k += kills
+		n += kills
+		if truthy(r.Attrs["died_here"]) {
+			n++
+		}
+	}
+	return rateStat(zoneDuelKey, zoneDuelLabel, k, n)
+}
+
+func asIntQ(v any) int {
+	f, ok := toFloat(v)
+	if !ok || f < 0 {
+		return 0
+	}
+	return int(f)
+}
+
+// attachDuelRates adds each breakdown group's "Duels won %", counted over
+// the duel rows (kills AND deaths matching the filter) that fall in the
+// group's bucket. A bucket the duel rows have but the result does not is not
+// added - the table's rows are the result's.
+func attachDuelRates(b *BreakdownResult, duelRows []*Row) {
+	if b == nil {
+		return
+	}
+	var dist *distDef
+	for i := range dists {
+		if dists[i].key == b.By {
+			dist = &dists[i]
+			break
+		}
+	}
+	if dist == nil {
+		return
+	}
+	buckets := map[any][]*Row{}
+	for _, r := range duelRows {
+		for _, v := range distValues(*dist, r) {
+			buckets[v] = append(buckets[v], r)
+		}
+	}
+	for i := range b.Groups {
+		if rs := duelRate(buckets[b.Groups[i].Value]); rs != nil {
+			b.Groups[i].Rates = append(b.Groups[i].Rates, *rs)
+		}
+	}
+}
+
+// nadeUniverse keeps a crossfire's damage (the same attr name) out of the
+// HE/molotov hit rate.
+func nadeUniverse(a map[string]any) bool {
+	k, _ := a["util_kind"].(string)
+	return k == "he" || k == "molotov"
 }
 
 func always(map[string]any) bool { return true }
@@ -52,7 +175,9 @@ type distDef struct {
 	multi      bool
 }
 
-// dists matches analysis/query.py's _DISTS verbatim, same order.
+// dists are the dimensions rows can be faceted and broken down by, in
+// display order. multi marks a dimension whose value is a list (a row
+// counts once per element).
 var dists = []distDef{
 	{"by_player", "Player", func(r *Row) any { return orNilStr(r.Player) }, false},
 	{"by_mate", "With teammate", func(r *Row) any { return r.Attrs["mates"] }, true},
@@ -76,7 +201,8 @@ var dists = []distDef{
 	{"by_kind", "Moment type", func(r *Row) any { return orNilStr(r.Kind) }, false},
 }
 
-// distValues matches analysis/query.py's _dist_values().
+// distValues returns the dimension's values for one row: the list for a
+// multi dimension, else the single value.
 func distValues(d distDef, r *Row) []any {
 	v := d.get(r)
 	if d.multi {
@@ -120,9 +246,9 @@ type TimeHist struct {
 	Bins []int `json:"bins"`
 }
 
-// Aggregates matches analysis/query.py's aggregate() return dict. Value is
-// only set when this Aggregates is one bucket of a Breakdown (matches
-// breakdown()'s `agg['value'] = value` bolt-on).
+// Aggregates summarises a set of rows: counts, rates, means and the
+// time-into-round histogram. Value is only set when this Aggregates is one
+// bucket of a Breakdown (the bucket's dimension value).
 type Aggregates struct {
 	N        int        `json:"n"`
 	NRounds  int        `json:"n_rounds"`
@@ -131,7 +257,10 @@ type Aggregates struct {
 	Rates    []RateStat `json:"rates"`
 	Means    []MeanStat `json:"means"`
 	TimeHist *TimeHist  `json:"time_hist,omitempty"`
-	Value    any        `json:"value,omitempty"`
+	// Kinds counts the moments per kind, largest first - "120 smokes, 80
+	// flashes" on a utility query. nil on a breakdown bucket.
+	Kinds []FacetValue `json:"kinds,omitempty"`
+	Value any          `json:"value,omitempty"`
 }
 
 type roundKey struct {
@@ -140,7 +269,7 @@ type roundKey struct {
 	hasRound bool
 }
 
-// aggregate matches analysis/query.py's aggregate().
+// aggregate computes the Aggregates of rows.
 func aggregate(rows []*Row) Aggregates {
 	n := len(rows)
 	roundSet := map[roundKey]bool{}
@@ -158,6 +287,9 @@ func aggregate(rows []*Row) Aggregates {
 		}
 	}
 	out := Aggregates{N: n, NRounds: len(roundSet), NMatches: len(matchSet), NPlayers: len(playerSet)}
+	if n > 0 {
+		out.Kinds = facetValues(rows, func(r *Row) any { return orNilStr(r.Kind) })
+	}
 	if n == 0 {
 		out.Rates = []RateStat{}
 		out.Means = []MeanStat{}
@@ -193,12 +325,22 @@ func aggregate(rows []*Row) Aggregates {
 			P: float64(k) / float64(len(pool)), CI: ci,
 		})
 	}
+	if rs := zoneDuelRate(rows); rs != nil {
+		out.Rates = append(out.Rates, *rs)
+	}
 	if out.Rates == nil {
 		out.Rates = []RateStat{}
 	}
 
 	for _, mk := range []struct{ key, label string }{
 		{"t_into_round", "Seconds into round"}, {"man_adv", "Man advantage"}, {"distance", "Distance"},
+		// Like the utility rates, present only on the kinds they measure,
+		// so each unit gets the means that describe it.
+		{"enemies_flashed", "Enemies blinded"}, {"blind_time", "Blind time (s)"},
+		{"damage", "Damage"}, {"enemies_hit", "Enemies hit"},
+		{"util_n", "Utility in execute"}, {"trade_latency", "Trade delay (s)"},
+		{"support_lead", "Flash lead (s)"}, {"crossfire_gap", "Crossfire gap (s)"},
+		{"enemies_facing", "Enemies holding toward it"}, {"enemies_gave_up", "Enemies gave up"},
 	} {
 		var vals []float64
 		for _, r := range rows {
@@ -211,7 +353,7 @@ func aggregate(rows []*Row) Aggregates {
 		if len(vals) < 2 {
 			continue
 		}
-		// Python's sum() is compensated since 3.12 - see internal/pymath.
+		// Compensated sums (internal/pymath), so the result is order-stable.
 		mean := pymath.Sum(vals) / float64(len(vals))
 		sd := math.Sqrt(pymath.SumFunc(vals, func(v float64) float64 { d := v - mean; return d * d }) / float64(len(vals)-1))
 		mn, mx := vals[0], vals[0]
@@ -265,13 +407,37 @@ func aggregate(rows []*Row) Aggregates {
 func roundTo4(v float64) float64 { return roundToN(v, 4) }
 func roundTo2(v float64) float64 { return roundToN(v, 2) }
 
-// roundToN mimics Python's round(x, n) - round-half-to-even, per
-// GO_MIGRATION.md's Risk #1.
-//
-// Exact since Phase 4 - see internal/stats.RoundTo for why the old
-// scale/round/unscale version was replaced.
+// roundToN is stats.RoundTo: exact decimal rounding, ties to even.
 func roundToN(x float64, places int) float64 {
 	return stats.RoundTo(x, places)
+}
+
+// facetValues counts one single-valued dimension over rows, largest first
+// (ties by value) - facet()'s ordering, without its top-N cut.
+func facetValues(rows []*Row, get func(r *Row) any) []FacetValue {
+	counts := map[any]int{}
+	var order []any
+	for _, r := range rows {
+		v := get(r)
+		if v == nil || v == "" {
+			continue
+		}
+		if _, ok := counts[v]; !ok {
+			order = append(order, v)
+		}
+		counts[v]++
+	}
+	out := make([]FacetValue, 0, len(order))
+	for _, v := range order {
+		out = append(out, FacetValue{Value: v, N: counts[v]})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].N != out[j].N {
+			return out[i].N > out[j].N
+		}
+		return toStr(out[i].Value) < toStr(out[j].Value)
+	})
+	return out
 }
 
 // ── facets ───────────────────────────────────────────────────────────────
@@ -290,7 +456,8 @@ type FacetBlock struct {
 	Rows     int          `json:"rows,omitempty"`
 }
 
-// facet matches analysis/query.py's facet().
+// facet counts every dimension's values over rows, keeping the top values
+// per dimension.
 func facet(rows []*Row, top int) map[string]FacetBlock {
 	out := map[string]FacetBlock{}
 	for _, d := range dists {
@@ -358,7 +525,8 @@ type PointsResult struct {
 	Missing int     `json:"missing"`
 }
 
-// points matches analysis/query.py's points().
+// points collects up to cap map positions for the scatter plot; rows
+// without a position, or past cap, count as missing.
 func points(rows []*Row, cap int) PointsResult {
 	out := []Point{}
 	missing := 0
@@ -378,7 +546,7 @@ func points(rows []*Row, cap int) PointsResult {
 
 // ── breakdown ────────────────────────────────────────────────────────────
 
-// BreakdownResult matches analysis/query.py's breakdown() return dict.
+// BreakdownResult is rows split by one dimension, one Aggregates per value.
 type BreakdownResult struct {
 	By         string       `json:"by"`
 	Label      string       `json:"label"`
@@ -391,8 +559,7 @@ type BreakdownResult struct {
 	Placements int          `json:"placements,omitempty"`
 }
 
-// Breakdowns lists the dimensions a result set can be split by. Matches
-// analysis/query.py's breakdowns().
+// Breakdowns lists the dimensions a result set can be split by.
 func Breakdowns() []struct {
 	Key   string
 	Label string
@@ -413,7 +580,7 @@ func Breakdowns() []struct {
 	return out
 }
 
-// breakdown matches analysis/query.py's breakdown().
+// breakdown splits rows by the dimension named by, keeping the top groups.
 func breakdown(rows []*Row, by string, top int) (*BreakdownResult, error) {
 	var dist *distDef
 	for i := range dists {
@@ -461,6 +628,7 @@ func breakdown(rows []*Row, by string, top int) (*BreakdownResult, error) {
 		b := buckets[v]
 		agg := aggregate(b.rows)
 		agg.TimeHist = nil
+		agg.Kinds = nil
 		agg.Value = v
 		groups = append(groups, agg)
 	}
@@ -505,8 +673,7 @@ func joinComma(ss []string) string {
 
 // ── field registry ─────────────────────────────────────────────────────────
 
-// FieldInfo is one field_registry() entry - FieldDef minus its internal
-// Path. Matches analysis/query.py's field_registry() per-field shape.
+// FieldInfo is one FieldRegistry entry - FieldDef minus its internal Path.
 type FieldInfo struct {
 	Label       string `json:"label"`
 	Type        string `json:"type"`
@@ -516,7 +683,8 @@ type FieldInfo struct {
 	Help        string `json:"help,omitempty"`
 }
 
-// FieldRegistry matches analysis/query.py's field_registry().
+// FieldRegistry is the field list sent to the client, leaving out fields
+// whose required capability is not in caps.
 func FieldRegistry(caps map[string]bool) map[string]FieldInfo {
 	out := map[string]FieldInfo{}
 	for name, fd := range Fields {
@@ -582,9 +750,8 @@ func rankOf(r *Row) int {
 	return 6
 }
 
-// sortRows matches analysis/query.py's _sort_key() dispatch, applied as a
-// stable in-place sort (Python's list.sort() is stable; sort.SliceStable
-// preserves the same tie-breaking behavior for rows sharing a full key).
+// sortRows sorts rows in place by the named mode. The sort is stable, so
+// rows sharing a full key keep their index order.
 func sortRows(rows []*Row, mode string) {
 	switch mode {
 	case "chrono":
@@ -627,7 +794,7 @@ func sortRows(rows []*Row, mode string) {
 
 // ── public row shape ───────────────────────────────────────────────────────
 
-// PublicRow matches analysis/query.py's _public_row().
+// PublicRow is the row shape sent to the client.
 type PublicRow struct {
 	Kind             string         `json:"kind"`
 	Match            string         `json:"match"`

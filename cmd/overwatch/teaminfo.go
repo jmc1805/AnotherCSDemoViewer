@@ -2,7 +2,7 @@ package main
 
 // teaminfo.go - feeds knowledge.go from the demo and accounts every occluded
 // pair-frame against it. The parser-facing half; knowledge.go is the pure
-// half. See OVERWATCH_TEAM_INFO_PLAN.md.
+// half.
 
 import (
 	"math"

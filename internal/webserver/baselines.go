@@ -11,9 +11,9 @@
 //
 // WHAT A REBUILD COSTS. Nothing here re-reads a .dem: the demo parse
 // (cmd/parser) and the Overwatch 2nd pass (cmd/overwatch) are both untouched,
-// and this works from overwatch_raw/ plus processed_matches/. Measured
-// 2026-09-19 on this machine: ~1.2 s per match for overwatch.Analyze and
-// ~0.3 s for utilityrating.Analyze against a full 3.7 MB store, most of it the
+// and this works from overwatch_raw/ plus processed_matches/. Measured:
+// ~1.2 s per match for overwatch.Analyze and ~0.3 s for
+// utilityrating.Analyze against a full 3.7 MB store, most of it the
 // store's own load and save, which each Analyze call does once.
 //
 // WHY TWO PASSES. The store is built by the same calls that read it, so in a

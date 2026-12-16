@@ -1,10 +1,9 @@
 package cliprecord
 
-// The recording flow of clip_record.py: frame discovery, the capture wait,
-// the CS2 kill, and record_clip() itself. The live path needs Steam, CS2,
-// HLAE, ffmpeg and a GPU, so - as in Python - it is the least-proven code in
-// the repo; record_test.go drives it end to end against stand-in HLAE and
-// ffmpeg processes instead.
+// The recording flow: frame discovery, the capture wait, the CS2 kill, and
+// RecordClip itself. The live path needs Steam, CS2, HLAE, ffmpeg and a GPU,
+// so it is the least-proven code in the repo; its tests drive it end to end
+// against stand-in HLAE and ffmpeg processes instead.
 
 import (
 	"bytes"
@@ -25,7 +24,7 @@ import (
 	"github.com/cs2viewer/demoinfocs/internal/pyval"
 )
 
-// frameExtensions matches _FRAME_EXTENSIONS.
+// frameExtensions are the image formats HLAE can write frames as.
 var frameExtensions = map[string]bool{".tga": true, ".png": true, ".bmp": true, ".jpg": true, ".jpeg": true}
 
 // splitext is os.path.splitext on a bare filename: the extension starts at
@@ -67,12 +66,12 @@ func isDir(p string) bool {
 	return err == nil && info.IsDir()
 }
 
-// FindRecordedFrames matches find_recorded_frames(): the directory holding
+// FindRecordedFrames returns the directory holding
 // HLAE's image sequence and its sorted filenames, or ("", nil). HLAE nests
 // the sequence as <frames_dir>/take<NNNN>/<stream>/00000.tga, so this walks
-// rather than lists (bug #5: a flat listing reported "no frames" while 1422
+// rather than lists (a flat listing reported "no frames" while 1422
 // sat on disk). When several directories hold frames, the one with the most
-// wins - first in walk order on a tie, as max() picks.
+// wins - first in walk order on a tie.
 func FindRecordedFrames(framesDir string) (string, []string) {
 	if !isDir(framesDir) {
 		return "", nil
@@ -93,7 +92,7 @@ func FindRecordedFrames(framesDir string) (string, []string) {
 	return best, bestNames
 }
 
-// FindRecordedAudio matches find_recorded_audio(): the first .wav in walk
+// FindRecordedAudio returns the first .wav in walk
 // order, or "".
 func FindRecordedAudio(framesDir string) string {
 	if !isDir(framesDir) {
@@ -116,7 +115,7 @@ func FindRecordedAudio(framesDir string) string {
 	return found
 }
 
-// FFmpegInputPattern matches ffmpeg_input_pattern(): a printf pattern and
+// FFmpegInputPattern returns a printf pattern and
 // start number for HLAE's zero-padded numbering, or ok=false (non-numeric or
 // mixed-width names) meaning "use a glob".
 func FFmpegInputPattern(frameNames []string) (pattern string, startNumber int64, ok bool) {
@@ -144,11 +143,11 @@ func FFmpegInputPattern(frameNames []string) (pattern string, startNumber int64,
 	return fmt.Sprintf("%%0%dd%s", width, ext), start, true
 }
 
-// WaitForCapture matches wait_for_capture(): block until HLAE's frame count
-// stops growing (the scheduled `mirv_streams record end` fired) and return
-// it, or return whatever was counted when maxWait runs out. Polling the
+// WaitForCapture blocks until HLAE's frame count stops growing (the
+// scheduled `mirv_streams record end` fired) and returns it, or returns
+// whatever was counted when maxWait runs out. Polling the
 // output is the only reliable signal - under host_timescale 0 wall-clock time
-// says nothing about how much demo time has been captured (bug #6).
+// says nothing about how much demo time has been captured.
 func WaitForCapture(framesDir string, maxWait time.Duration, onTick func(int), stable, poll time.Duration) int {
 	deadline := time.Now().Add(maxWait)
 	count := 0
@@ -171,9 +170,9 @@ func WaitForCapture(framesDir string, maxWait time.Duration, onTick func(int), s
 
 func seconds(f float64) time.Duration { return time.Duration(f * float64(time.Second)) }
 
-// runHelper runs a windowless helper with a timeout, as subprocess.run with
-// capture_output and **procutil.NO_WINDOW. err is non-nil when it could not
-// run or timed out; a non-zero exit is reported through the exit code.
+// runHelper runs a windowless helper with a timeout and captures its stdout
+// and stderr. err is non-nil when it could not run or timed out; a non-zero
+// exit is reported through the exit code.
 func runHelper(timeout time.Duration, argv ...string) (stdout, stderr []byte, exitCode int, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -195,18 +194,18 @@ func runHelper(timeout time.Duration, argv ...string) (stdout, stderr []byte, ex
 	return out.Bytes(), errb.Bytes(), 0, nil
 }
 
-// killCS2 matches _kill_cs2(): taskkill every cs2.exe and report whether it
-// confirmed a kill. A var, because the real one kills EVERY cs2.exe on the
+// killCS2 taskkills every cs2.exe and reports whether it confirmed a kill.
+// A var, because the real one kills EVERY cs2.exe on the
 // machine - a test must never reach it.
 var killCS2 = func(timeout time.Duration) bool {
 	_, _, code, err := runHelper(timeout, "taskkill", "/IM", "cs2.exe", "/F")
 	return err == nil && code == 0
 }
 
-// KillCS2 is killCS2 with _kill_cs2()'s default timeout.
+// KillCS2 is killCS2 with the default 15 s timeout.
 func KillCS2() bool { return killCS2(15 * time.Second) }
 
-// cs2IsRunning matches cs2_is_running(): false whenever tasklist can't
+// cs2IsRunning reports whether cs2.exe is running; false whenever tasklist can't
 // answer, so it can only ever add a clearer error, never block a launch.
 var cs2IsRunning = func() bool {
 	if runtime.GOOS != "windows" {
@@ -257,26 +256,25 @@ var startVisible = func(argv []string, dir string) (process, error) {
 	return p, nil
 }
 
-// Timings of record_clip() that tests shorten. The Python values are fixed.
+// Timings of RecordClip that tests shorten.
 var (
-	hlaeFailFastWait    = 3 * time.Second // time.sleep(3) before hlae_proc.poll()
+	hlaeFailFastWait    = 3 * time.Second // before checking whether HLAE exited
 	captureStable       = 6 * time.Second
 	capturePoll         = 2 * time.Second
 	ffmpegTimeout       = 600 * time.Second
 	captureTimeoutScale = 1.0
 )
 
-// RecordResult is record_clip()'s return dict.
+// RecordResult is RecordClip's outcome.
 type RecordResult struct {
 	ClipFile  string
 	Warning   string
 	CS2Closed bool
 }
 
-// RecordClip matches record_clip(): the blocking end-to-end recording, run
-// on a background goroutine by /clip/record. A *ClipError carries a
-// user-facing message; any other error is what Python would let escape as an
-// unexpected exception. CS2 is force-closed on the way out once HLAE has
+// RecordClip is the blocking end-to-end recording, run on a background
+// goroutine by /clip/record. A *ClipError carries a user-facing message; any
+// other error is unexpected. CS2 is force-closed on the way out once HLAE has
 // launched, whatever happened.
 func RecordClip(cfg *paths.Config, matchID, demPath string, startTick, endTick int, focusPlayer string, onProgress func(string)) (*RecordResult, error) {
 	settings, err := LoadSettings(cfg)
@@ -315,7 +313,7 @@ func RecordClip(cfg *paths.Config, matchID, demPath string, startTick, endTick i
 		return nil, err
 	}
 
-	// exec only resolves under <game>/cfg/ (bug #3).
+	// exec only resolves under <game>/cfg/.
 	gameDir := *settings.CS2GameDir
 	cfgDir := CS2CfgDir(gameDir)
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
@@ -349,9 +347,11 @@ func RecordClip(cfg *paths.Config, matchID, demPath string, startTick, endTick i
 	}
 
 	// The custom loader can fail fast - say so now, not after a whole
-	// capture timeout of "no frames".
+	// capture timeout of "no frames". Current HLAE builds hand CS2 off and
+	// exit 0 under -noGui -autoStart, so a clean exit with cs2.exe up is a
+	// successful launch, not a failure.
 	time.Sleep(hlaeFailFastWait)
-	if !hlae.Running() {
+	if !hlae.Running() && (hlae.ExitCode() != 0 || !cs2IsRunning()) {
 		return nil, clipErrorf("HLAE exited immediately (code %d) instead "+
 			"of staying running to launch CS2 - check the HLAE install is "+
 			"intact and that -customLoader/-noGui/-autoStart are supported "+
@@ -451,15 +451,13 @@ func stringsToAny(ss []string) []any {
 	return out
 }
 
-// universalNewlines is what subprocess.run(text=True) does to captured
-// output: \r\n and a lone \r both become \n, and ffmpeg's progress lines end
-// in a bare \r. (Python also decodes with the locale's code page, strictly;
-// this decodes as UTF-8.)
+// universalNewlines normalises captured output: \r\n and a lone \r both
+// become \n, since ffmpeg's progress lines end in a bare \r.
 func universalNewlines(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
 }
 
-// lastRunes is s[-n:] on a Python str.
+// lastRunes is the last n runes of s.
 func lastRunes(s string, n int) string {
 	r := []rune(s)
 	if len(r) > n {

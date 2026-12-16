@@ -1,16 +1,13 @@
-// Package overwatch is the Go destination for analysis/overwatch.py, per
-// GO_MIGRATION.md's Phase 2: the orchestrator for the Overwatch tab - raw
-// extract -> features -> rank-banded percentiles -> suspicion summary +
-// reviewable moments. Caches per match.
+// Package overwatch is the orchestrator for the Overwatch tab: raw extract
+// -> features -> scores against the baselines -> suspicion summary +
+// reviewable moments. Results are cached per match.
 //
 // Output contract (consumed by the Overwatch tab in match.html): see
 // Result/PlayerOut/FeatureRow/Moment below for the field-by-field shape.
-// Levels are evidence-for-review indicators, never verdicts, and since
-// Schema 6 they are CALIBRATED: each has a stated false-positive rate for a
-// clean player (AlphaElevated, AlphaHigh), which the old "count the families
-// past the 99th percentile" rule did not - it flagged about a third of clean
-// players "elevated" by chance. See CLAUDE.md, "The level is calibrated
-// against a null".
+// Levels are evidence-for-review indicators, never verdicts, and they are
+// CALIBRATED: each has a stated false-positive rate for a clean player
+// (AlphaElevated, AlphaHigh). Simply counting the families past the 99th
+// percentile would flag about a third of clean players "elevated" by chance.
 package overwatch
 
 import (
@@ -65,36 +62,14 @@ const (
 // other guard is the raw extract's mtime, and plenty of what Analyze
 // derives can change with no re-extraction at all - the moment list most of
 // all, since it is built here rather than by cmd/overwatch. Without this,
-// changing how a moment is shaped left every existing cache silently
-// serving the old one. Bump it whenever the output changes; a cache with
+// changing how a moment is shaped would leave every existing cache
+// silently serving the old one. Bump it whenever the output changes; a cache with
 // any other value (including a pre-schema cache, which decodes as 0) is
 // rebuilt. Same contract as moments.MomentsSchema.
-//
-//	2 - occluded-tracking moments: overlapping streaks merged, round
-//	    stamped from the tick, clip window given the same lead-in a kill
-//	    moment gets.
-//	3 - team-information features (occl_track_solo/_team, occl_info_lift,
-//	    with their realistic-latency ends), the level counted per feature
-//	    FAMILY, the composite corrected for measured feature correlation,
-//	    and tracking moments ranked by how unexplained they were.
-//	4 - Competitive/Wingman bands are skill TIERS ("mm_mg"), not single
-//	    skill groups ("mm_12"). Recomputing moves the match's samples to
-//	    the tier key, since UpdateMatch drops them from every band first.
-//	5 - unranked players banded by server: "faceit", "other_server" or
-//	    "unbanded" (baselines.BandForPlayer).
-//	6 - the audit fixes (2026-09-26): scored against a pool that leaves the
-//	    current match and every labelled player out; empirical p-values on
-//	    shrunk values; a calibrated level (p_null) instead of counting
-//	    families past a percentile; context-only features; gun damage only;
-//	    pitch_corr within windows; occl_follow and occl_placebo_ratio.
-//	7 - occl_surprise_ratio (uninformed hits scored in bits against the
-//	    placebo prior), and tracking moments carry and rank by their bits.
-const Schema = 7
+const Schema = 14
 
-// Correlation-aware scoring (OVERWATCH_TEAM_INFO_PLAN.md, maths 6-8).
-// corrShrinkK shrinks a measured r toward 0 by n/(n+k); below corrMinN joint
-// samples a pair counts as independent, i.e. the scoring falls back to
-// exactly what it assumed before this existed.
+// Correlation-aware scoring. corrShrinkK shrinks a measured r toward 0 by
+// n/(n+k); below corrMinN joint samples a pair counts as independent.
 const (
 	corrShrinkK = 10.0
 	corrMinN    = 30
@@ -113,8 +88,7 @@ var realCompanion = map[string]string{
 // (n_events + pseudoN[key]) - tuned to roughly match each feature's own
 // minimum-count gate in internal/analysis/features, so a feature exactly
 // at its gate shrinks ~50% toward the baseline mean, and a well-supported
-// feature is barely shrunk at all. Matches analysis/overwatch.py's
-// PSEUDO_N verbatim.
+// feature is barely shrunk at all.
 var pseudoN = map[string]int{
 	"flick_sniper": 3, "settle_sniper": 3,
 	"flick_rifle": 5, "settle_rifle": 5, "flick_speed": 5,
@@ -149,9 +123,8 @@ func fmtValue(val *float64, format string) *float64 {
 
 // ── The subset of processed match JSON this package reads ────────────────
 // Self-contained decode types, deliberately not importing
-// internal/matchsummary or internal/analysis/utilityrating -
-// analysis/overwatch.py itself imports neither match_summary.py nor
-// utility_rating.py, just reads the proc dict directly for ranks/rounds.
+// internal/matchsummary or internal/analysis/utilityrating: only ranks,
+// rounds and the server are needed.
 
 type ProcRank struct {
 	Name     string `json:"name,omitempty"`
@@ -172,16 +145,19 @@ type ProcData struct {
 	Server string      `json:"server,omitempty"`
 }
 
-// LabelInfo mirrors one entry of analysis_data/labels.json - a local,
-// independent copy of the same shape internal/analysis/utilityrating
-// declares, matching how the two Python modules each just read a plain
-// dict rather than sharing a type.
+// LabelInfo is one entry of analysis_data/labels.json - a local copy of the
+// same shape internal/analysis/utilityrating declares, so neither package
+// imports the other.
 type LabelInfo struct {
 	Label string `json:"label,omitempty"`
 }
 
-func labelSets(labels map[string]LabelInfo) (cheaters, pros, suspicious map[string]bool) {
-	cheaters, pros, suspicious = map[string]bool{}, map[string]bool{}, map[string]bool{}
+// labelSets splits the labels. "banned" (internal/steambans: a VAC or game
+// ban on the account, given only to a player with no manual label) keeps the
+// player out of the clean baseline like "suspicious" does, but is counted on
+// its own: it is evidence about the account, not a judgement about a match.
+func labelSets(labels map[string]LabelInfo) (cheaters, pros, suspicious, banned map[string]bool) {
+	cheaters, pros, suspicious, banned = map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for sid, info := range labels {
 		switch info.Label {
 		case "cheater":
@@ -190,6 +166,8 @@ func labelSets(labels map[string]LabelInfo) (cheaters, pros, suspicious map[stri
 			pros[sid] = true
 		case "suspicious":
 			suspicious[sid] = true
+		case "banned":
+			banned[sid] = true
 		}
 	}
 	return
@@ -197,11 +175,23 @@ func labelSets(labels map[string]LabelInfo) (cheaters, pros, suspicious map[stri
 
 // ── Output contract ────────────────────────────────────────────────────────
 
+// Pooled is one feature read across every match the store holds for this
+// player, THIS one included. Each match's value is a normal score in the
+// population, the store's players fit a random-effects model
+// (stats.FitRandomEffects), and Percentile/P are where this player's mean
+// sits among m-match means of typical players: Between + Within/m, so a
+// stable style is not counted as fresh evidence in every match (placing an
+// m-match mean against the spread of single-match values would be the wrong
+// reference - an m-match mean spreads less). ICC is the feature's share of
+// spread that is the player rather than the match. CI is a bootstrap of the
+// raw mean.
 type Pooled struct {
 	NPool      int         `json:"n_pool"`
 	NMatches   int         `json:"n_matches"`
 	CI         *[2]float64 `json:"ci"`
 	Percentile *float64    `json:"percentile"`
+	P          *float64    `json:"p,omitempty"`
+	ICC        *float64    `json:"icc,omitempty"`
 }
 
 type FeatureRow struct {
@@ -230,6 +220,12 @@ type FeatureRow struct {
 	P       *float64 `json:"p"`
 	Scored  bool     `json:"scored"`
 	Context bool     `json:"context"`
+	// Z is the column's suspicion z (from its mid-p) as the composite sums
+	// it, nil when unscored - the cross-match rollup's per-match input.
+	// Model names how P was computed: "empirical", "tail" (past the pool,
+	// from the fitted GPD) or "betabinomial" (a count feature).
+	Z     *float64 `json:"z,omitempty"`
+	Model string   `json:"model"`
 	// The realistic-latency end of a team-information feature, and its
 	// percentile against the realistic baseline. nil for other features.
 	RealValue      *float64 `json:"real_value,omitempty"`
@@ -243,7 +239,36 @@ type Moment struct {
 	EndTick   int    `json:"end_tick"`
 	Label     string `json:"label"`
 	Detail    string `json:"detail"`
+	// Kind is MomentKill or MomentTrack. Reasons are the stable keys behind
+	// Detail (Reason* below; HS is a display modifier, not a reason), Weight
+	// the sort weight buildMoments ranked by, and Prob the kill model's
+	// probability on a kill it flagged (nil otherwise). The server re-ranks
+	// by the user's moment verdicts from these alone - see
+	// internal/webserver/momentverdicts.go.
+	Kind    string   `json:"kind"`
+	Reasons []string `json:"reasons"`
+	Weight  float64  `json:"weight"`
+	Prob    *float64 `json:"prob,omitempty"`
 }
+
+// Moment kinds and reason keys. They are stored in moment_verdicts.json, so
+// renaming one orphans the verdicts recorded under it.
+const (
+	MomentKill  = "kill"
+	MomentTrack = "track"
+
+	ReasonSmoke    = "smoke"
+	ReasonWallbang = "wallbang"
+	ReasonFlashed  = "flashed"
+	ReasonNoscope  = "noscope"
+	ReasonFlick    = "flick"
+	ReasonModel    = "model"
+	ReasonTrack    = "track"
+)
+
+// MaxMomentPool caps PlayerOut.MomentPool: the kill candidates past the
+// shown ones (up to this many) and the streak candidates (up to half).
+const MaxMomentPool = 12
 
 type PlayerOut struct {
 	SteamID          string       `json:"steam_id"`
@@ -257,11 +282,16 @@ type PlayerOut struct {
 	CompositeZShrunk float64      `json:"composite_z_shrunk"`
 	Features         []FeatureRow `json:"features"`
 	Moments          []Moment     `json:"moments"`
+	// MomentPool is the next-ranked candidates that did not make Moments.
+	// Never shown as they are: the server merges them with Moments, re-ranks
+	// by moment verdicts, cuts back to MaxMoments and drops the field.
+	MomentPool []Moment `json:"moment_pool"`
 	// PNull is the calibrated family-wise p-value behind Level: how often a
 	// clean player would show a trait at least this extreme. nil when no
 	// family was scorable. PFloor is the smallest PNull this baseline could
-	// produce at all (1/(n+1) per feature, corrected the same way) - when it
-	// is above an alpha, that level is unreachable and a note says so.
+	// produce at all (1/(n+1) for a column with no fitted tail, 0 for one
+	// with, corrected the same way) - when it is above an alpha, that level
+	// is unreachable and a note says so.
 	PNull  *float64 `json:"p_null"`
 	PFloor *float64 `json:"p_floor"`
 	// Families is the per-trait evidence, strongest first: each family's
@@ -295,7 +325,7 @@ type Result struct {
 	BaselineNote     string      `json:"baseline_note"`
 }
 
-// moment (internal) carries the sort weight Python pops before output.
+// moment (internal) carries the sort weight, which is dropped before output.
 type moment struct {
 	Moment
 	weight float64
@@ -303,13 +333,12 @@ type moment struct {
 
 // ── Analyze ────────────────────────────────────────────────────────────────
 
-// Analyze is the orchestrator (analysis/overwatch.py's analyze() before the
-// 2026-09-26 audit fixes changed the scoring). matchID is without the .json
-// suffix. proMatches is every match flagged as professional: this match is
-// one if it is in the set, and all of them are left out of the pool on read,
-// so a flag set after a match was analysed still takes effect. Returns an
-// error wrapping os.ErrNotExist when the raw extract is missing (caller
-// decides how to produce it).
+// Analyze builds (or loads from cache) one match's Overwatch result.
+// matchID is without the .json suffix. proMatches is every match flagged
+// as professional: this match is one if it is in the set, and all of them
+// are left out of the pool on read, so a flag set after a match was
+// analysed still takes effect. Returns an error wrapping os.ErrNotExist
+// when the raw extract is missing (caller decides how to produce it).
 func Analyze(matchID, processedDir, rawDir, dataDir string, force bool, labels map[string]LabelInfo, proMatches map[string]bool) (*Result, error) {
 	isProMatch := proMatches[matchID]
 	rawPath := filepath.Join(rawDir, matchID+".json")
@@ -366,7 +395,7 @@ func Analyze(matchID, processedDir, rawDir, dataDir string, force bool, labels m
 	if labels == nil {
 		labels = map[string]LabelInfo{}
 	}
-	cheaterIDs, proIDs, suspiciousIDs := labelSets(labels)
+	cheaterIDs, proIDs, suspiciousIDs, bannedIDs := labelSets(labels)
 
 	feats, extras, featMeta := features.ComputeFeatures(&raw)
 	names := map[string]string{}
@@ -391,14 +420,18 @@ func Analyze(matchID, processedDir, rawDir, dataDir string, force bool, labels m
 		band := baselines.BandForPlayer(r.RankType, r.Rank, source)
 		rows = append(rows, row{pid, band, f})
 	}
+	// Player order fixes the stored baseline rows and the float summation
+	// order of the peer stats below, so a rebuild gives identical output.
+	sort.Slice(rows, func(i, j int) bool { return rows[i].pid < rows[j].pid })
 
 	var cleanRows []baselines.PlayerRow
 	if !isProMatch {
 		for _, r := range rows {
-			if cheaterIDs[r.pid] || proIDs[r.pid] || suspiciousIDs[r.pid] {
+			if cheaterIDs[r.pid] || proIDs[r.pid] || suspiciousIDs[r.pid] || bannedIDs[r.pid] {
 				continue
 			}
-			cleanRows = append(cleanRows, baselines.PlayerRow{SteamID: r.pid, Band: r.band, Feats: r.feats})
+			cleanRows = append(cleanRows, baselines.PlayerRow{SteamID: r.pid, Band: r.band, Feats: r.feats,
+				Trials: countTrials(featMeta[r.pid])})
 		}
 	}
 	if err := store.UpdateMatch(matchID, cleanRows, features.BaselineKeys); err != nil {
@@ -416,7 +449,7 @@ func Analyze(matchID, processedDir, rawDir, dataDir string, force bool, labels m
 		}
 	}
 
-	// Option 3: within-match feature distributions for peer z-scores.
+	// Within-match feature distributions for peer z-scores.
 	matchFeatVals := map[string][]float64{}
 	for _, r := range rows {
 		for key, val := range r.feats {
@@ -459,7 +492,7 @@ func Analyze(matchID, processedDir, rawDir, dataDir string, force bool, labels m
 	// Everyone a label keeps out of the clean pool, applied on READ, plus the
 	// current match and every pro-flagged match - see baselines.Query.
 	excludeIDs := map[string]bool{}
-	for _, set := range []map[string]bool{cheaterIDs, proIDs, suspiciousIDs} {
+	for _, set := range []map[string]bool{cheaterIDs, proIDs, suspiciousIDs, bannedIDs} {
 		for id := range set {
 			excludeIDs[id] = true
 		}
@@ -470,15 +503,30 @@ func Analyze(matchID, processedDir, rawDir, dataDir string, force bool, labels m
 			excludeMatches[m] = true
 		}
 	}
-	q := baselines.Query{ExcludeIDs: excludeIDs, ExcludeMatches: excludeMatches,
-		MinPool: MinBaselineForFlags}
 	corr := sameFamilyUnmeasuredIsDuplicate(
 		suspicionCorrelations(store.Correlations(featKeys, excludeIDs, corrShrinkK, corrMinN)))
+	// The random-effects rollup behind Pooled: every stored match's normal
+	// score per feature (this match included, labels and pro matches out).
+	popMatches := map[string]bool{}
+	for m, on := range proMatches {
+		if on {
+			popMatches[m] = true
+		}
+	}
+	popQ := baselines.Query{ExcludeIDs: excludeIDs, ExcludeMatches: popMatches}
+	pooledModels := buildPooledModels(store, featKeys, popQ)
 
 	playersOut := make([]PlayerOut, 0, len(rows))
 	for _, r := range rows {
 		pid, band, f := r.pid, r.band, r.feats
 		nKills := int(f["n_kills"])
+		// Leave this match AND this player out: their other matches are the
+		// same person, not exchangeable with a stranger's sample.
+		selfOut := map[string]bool{pid: true}
+		for id := range excludeIDs {
+			selfOut[id] = true
+		}
+		q := baselines.Query{ExcludeIDs: selfOut, ExcludeMatches: excludeMatches}
 		var featureRows []FeatureRow
 		fams := map[string]*famAcc{}
 		var compositeKeys []string
@@ -499,28 +547,39 @@ func Analyze(matchID, processedDir, rawDir, dataDir string, force bool, labels m
 			fam := features.FeatureFamily[def.Key]
 			context := features.ContextOnly[def.Key]
 
-			sc := store.Score(def.Key, band, val, def.Direction, q)
-			shr, _ := store.ScoreShrunk(def.Key, band, val, nEvents, float64(pseudoNFor(def.Key)), def.Direction, q)
+			var sc, shr baselines.Scored
+			if features.CountFeatures[def.Key] && hasMeta && meta.Kind == features.KindProp {
+				// A count: the beta-binomial already weighs the player's own
+				// n, so there is nothing for shrinkage to add.
+				sc = store.ScoreCount(def.Key, band, meta.PropSucc, meta.PropTrials, 100, def.Direction, q)
+				shr = sc
+			} else {
+				sc = store.Score(def.Key, band, val, def.Direction, q)
+				shr, _ = store.ScoreShrunk(def.Key, band, val, nEvents, float64(pseudoNFor(def.Key)), def.Direction, q)
+			}
 			pct, nBase := sc.Pct, sc.N
+			var zOut *float64
 			scored := !context && shr.P != nil && nKills >= MinKillsForFlags && nBase >= MinBaselineForFlags
 			if scored {
 				a := fams[fam]
 				if a == nil {
-					a = &famAcc{minP: 2}
+					a = &famAcc{minP: 2, floor: 1}
 					fams[fam] = a
 				}
 				a.m++
 				if *shr.P < a.minP {
 					a.minP, a.key, a.label = *shr.P, def.Key, def.Label
 				}
-				if nBase > a.maxN {
-					a.maxN = nBase
-				}
+				a.floor = math.Min(a.floor, shr.Floor)
 				compositeKeys = append(compositeKeys, def.Key)
-				compositeParts = append(compositeParts, pToZ(*sc.PMid, sc.N))
-				compositePartsShrunk = append(compositePartsShrunk, pToZ(*shr.PMid, shr.N))
-				// The most extreme reading this pool can rank: above all n.
-				floorParts = append(floorParts, pToZ(0.5/float64(nBase+1), nBase))
+				compositeParts = append(compositeParts, pToZ(*sc.PMid))
+				zs := pToZ(*shr.PMid)
+				compositePartsShrunk = append(compositePartsShrunk, zs)
+				zr := stats.RoundTo(zs, 3)
+				zOut = &zr
+				// The most extreme reading this column can produce: its floor
+				// (0 when a fitted tail reaches past the pool).
+				floorParts = append(floorParts, pToZ(0.5*shr.Floor))
 			}
 
 			// The realistic-latency end: shown as a range, never counted.
@@ -624,32 +683,25 @@ func Analyze(matchID, processedDir, rawDir, dataDir string, force bool, labels m
 				}
 			}
 
-			// Pooled cross-match evidence.
+			// Pooled cross-match evidence: the random-effects read of every
+			// stored match of this player (see Pooled).
 			var pooled *Pooled
-			poolVals, nPool, poolMatches := store.PlayerSamples(def.Key, pid, excludeMatches)
-			if nPool >= MinBaselineForFlags {
-				poolPoint, _ := pymath.Mean(poolVals) // statistics.mean
-				pblo, pbhi, pbok := stats.BootstrapCI(poolVals, meanFn, 300, 0.05,
-					int64(stats.StableSeed("pool", pid, def.Key)), 20)
-				// Against everyone else: the pool holds this player's other
-				// matches, which are what poolPoint is made of.
-				selfOut := map[string]bool{pid: true}
-				for id := range excludeIDs {
-					selfOut[id] = true
+			if pm := pooledModels[def.Key]; pm != nil {
+				if zs := pm.byPlayer[pid]; len(zs) >= MinPooledMatches {
+					poolVals, nPool, poolMatches := store.PlayerSamples(def.Key, pid, popQ.ExcludeMatches)
+					pooled = &Pooled{NPool: nPool, NMatches: len(poolMatches)}
+					if pblo, pbhi, pbok := stats.BootstrapCI(poolVals, meanFn, 300, 0.05,
+						int64(stats.StableSeed("pool", pid, def.Key)), 3); pbok {
+						c := [2]float64{stats.RoundTo(pblo, 3), stats.RoundTo(pbhi, 3)}
+						pooled.CI = &c
+					}
+					if z, ok := pm.re.GroupZ(zs); ok {
+						pct := stats.RoundTo(100*stats.NormalCDF(z), 1)
+						pp := roundPVal(1 - stats.NormalCDF(z))
+						icc := stats.RoundTo(pm.re.ICC(), 3)
+						pooled.Percentile, pooled.P, pooled.ICC = &pct, &pp, &icc
+					}
 				}
-				poolPct := store.Score(def.Key, band, poolPoint, def.Direction,
-					baselines.Query{ExcludeIDs: selfOut, ExcludeMatches: excludeMatches, MinPool: MinBaselineForFlags}).Pct
-				var pci *[2]float64
-				if pbok {
-					c := [2]float64{stats.RoundTo(pblo, 3), stats.RoundTo(pbhi, 3)}
-					pci = &c
-				}
-				var pPct *float64
-				if poolPct != nil {
-					v := stats.RoundTo(*poolPct, 1)
-					pPct = &v
-				}
-				pooled = &Pooled{NPool: nPool, NMatches: len(poolMatches), CI: pci, Percentile: pPct}
 			}
 
 			var nEventsOut *int
@@ -687,13 +739,16 @@ func Analyze(matchID, processedDir, rawDir, dataDir string, force bool, labels m
 				P:               roundP(shr.P),
 				Scored:          scored,
 				Context:         context,
+				Z:               zOut,
+				Model:           scoredModel(shr, scored),
 			})
 		}
 
-		compositeZ := correlatedStouffer(compositeParts, compositeKeys, corr)
-		compositeZShrunk := correlatedStouffer(compositePartsShrunk, compositeKeys, corr)
+		ws := weightsFor(compositeKeys)
+		compositeZ := weightedStouffer(compositeParts, compositeKeys, ws, corr)
+		compositeZShrunk := weightedStouffer(compositePartsShrunk, compositeKeys, ws, corr)
 
-		ev := evaluateFamilies(fams, compositeZShrunk, correlatedStouffer(floorParts, compositeKeys, corr))
+		ev := evaluateFamilies(fams, compositeZShrunk, weightedStouffer(floorParts, compositeKeys, ws, corr))
 		var level string
 		switch {
 		case isProMatch || proIDs[pid]:
@@ -716,7 +771,7 @@ func Analyze(matchID, processedDir, rawDir, dataDir string, force bool, labels m
 			}
 		}
 
-		moments := buildMoments(pid, kills, extras[pid], flickP95, roundStartByNum, roundsIdx, occl, names)
+		moments, pool := buildMomentsPool(pid, kills, extras[pid], flickP95, roundStartByNum, roundsIdx, occl, names)
 
 		name := names[pid]
 		if name == "" {
@@ -738,6 +793,7 @@ func Analyze(matchID, processedDir, rawDir, dataDir string, force bool, labels m
 			CompositeZShrunk: stats.RoundTo(compositeZShrunk, 2),
 			Features:         featureRows,
 			Moments:          moments,
+			MomentPool:       pool,
 		})
 	}
 
@@ -760,13 +816,16 @@ func Analyze(matchID, processedDir, rawDir, dataDir string, force bool, labels m
 	if len(suspiciousIDs) > 0 {
 		baselineNote += " " + itoa(len(suspiciousIDs)) + " suspicious player(s) excluded from baselines."
 	}
+	if len(bannedIDs) > 0 {
+		baselineNote += " " + itoa(len(bannedIDs)) + " Steam-banned player(s) excluded from baselines."
+	}
 	if isProMatch {
 		baselineNote += " This match is marked as a professional match - all players excluded from baselines."
 	} else if len(proIDs) > 0 {
 		baselineNote += " " + itoa(len(proIDs)) + " professional player(s) excluded from baselines " +
 			"(their elite stats would inflate population norms)."
 	}
-	baselineNote += " Every player is scored against a pool that leaves this match out. " +
+	baselineNote += " Every player is scored against a pool that leaves this match and their own other matches out, every person counting once, adjusted for mode and rank. " +
 		"Levels are calibrated: a clean player is 'elevated' or 'high' at most " +
 		itoaFloat1(AlphaElevated*100) + "% of the time and 'high' at most " + itoaFloat1(AlphaHigh*100) +
 		"% (p_null is the chance a clean player shows a trait this extreme). " +
@@ -783,7 +842,8 @@ func Analyze(matchID, processedDir, rawDir, dataDir string, force bool, labels m
 	if err := os.MkdirAll(processedDir, 0o755); err != nil {
 		return nil, err
 	}
-	// Python-style floats, so a cache Python reads keeps 0.0 a float.
+	// pyval.Marshal keeps integral floats as "0.0", so they read back as
+	// floats.
 	encoded, err := pyval.Marshal(result)
 	if err != nil {
 		return nil, err
@@ -803,7 +863,7 @@ func Analyze(matchID, processedDir, rawDir, dataDir string, force bool, labels m
 // direction, so r is multiplied by the product of the two direction signs. A
 // raw -0.68 between a "high" and a "low" feature is +0.68 here (they agree),
 // while the same raw value between two "high" features means they pull
-// opposite ways - measured cases of both exist (tools/featurecorr).
+// opposite ways - measured cases of both exist.
 func suspicionCorrelations(raw map[[2]string]baselines.Corr) map[[2]string]baselines.Corr {
 	sign := func(key string) float64 {
 		if features.FeatureIndex[key].Direction == "low" {
@@ -823,7 +883,7 @@ func suspicionCorrelations(raw map[[2]string]baselines.Corr) map[[2]string]basel
 type famAcc struct {
 	minP       float64 // smallest shrunk p among its columns
 	m          int     // scored columns
-	maxN       int     // largest pool among them - sets the smallest reachable p
+	floor      float64 // smallest p any of its columns can produce (0 with a fitted tail)
 	key, label string  // the column with minP
 }
 
@@ -850,21 +910,22 @@ func sidak(p float64, k int) float64 {
 // each valid on its own:
 //
 //   - min-p: the strongest family, Sidak-corrected for K. Catches ONE trait
-//     far outside the pool (an aimbot's flicks). Its resolution is limited by
-//     the pool: no column can say anything rarer than 1/(n+1), so with 13
-//     families a pool needs ~260 samples before any value can reach 0.05.
+//     far outside the pool (an aimbot's flicks). An empirical-only column
+//     cannot say anything rarer than 1/(n+1) - with 13 families a pool would
+//     need ~260 players before any value could reach 0.05. So a column past
+//     its pool reads its p from a fitted tail or the beta-binomial, and this
+//     path resolves as far as the evidence goes.
 //   - Stouffer: the correlation-corrected sum of every scored column's z
 //     (composite_z_shrunk, from mid-rank p-values so a feature's big tie at
 //     zero sits in the middle rather than at p = 1). Catches SEVERAL traits
-//     all moderately off - and, because a sum can go far past any single
-//     z, it is not bounded by pool resolution. Correlated columns count once
+//     all moderately off. Correlated columns count once
 //     through the measured r (sameFamilyUnmeasuredIsDuplicate covers the
 //     case where r is not measured yet).
 //
 // pNull = min(1, 2 min(p_minp, p_stouffer)): the factor 2 is Bonferroni for
 // having looked at both, so P(pNull <= alpha) <= alpha for a clean player.
 // pFloor is pNull for the most extreme reading the pools allow (every column
-// above its whole pool); zFloor is the Stouffer z of that reading.
+// at its floor); zFloor is the Stouffer z of that reading.
 func evaluateFamilies(fams map[string]*famAcc, z, zFloor float64) famEval {
 	var ev famEval
 	if len(fams) == 0 {
@@ -873,7 +934,7 @@ func evaluateFamilies(fams map[string]*famAcc, z, zFloor float64) famEval {
 	minFam, minFloor := 1.0, 1.0
 	for name, a := range fams {
 		p := sidak(a.minP, a.m)
-		floor := sidak(1/float64(a.maxN+1), a.m)
+		floor := sidak(a.floor, a.m)
 		ev.families = append(ev.families, FamilyOut{Family: name, P: roundPVal(p), Key: a.key, Label: a.label})
 		minFam = math.Min(minFam, p)
 		minFloor = math.Min(minFloor, floor)
@@ -885,9 +946,7 @@ func evaluateFamilies(fams map[string]*famAcc, z, zFloor float64) famEval {
 		return ev.families[i].Family < ev.families[j].Family
 	})
 	k := len(fams)
-	combine := func(pMin, z float64) float64 {
-		return math.Min(1, 2*math.Min(sidak(pMin, k), 1-stats.NormalCDF(z)))
-	}
+	combine := func(pMin, z float64) float64 { return CombineHalves(sidak(pMin, k), z) }
 	pn, pf := combine(minFam, z), combine(minFloor, zFloor)
 	ev.pNull, ev.pFloor = &pn, &pf
 	return ev
@@ -934,13 +993,23 @@ func (ev famEval) level() string {
 }
 
 // pToZ turns a one-sided p into the z it corresponds to under the null, so a
-// clean player's composite is centred on 0 instead of the old clamped sum's
-// ~+1.8. p is kept half a step inside (0, 1) so the extremes stay finite.
-func pToZ(p float64, n int) float64 {
-	eps := 0.5 / float64(n+1)
-	p = math.Min(math.Max(p, eps), 1-eps)
-	return stats.NormalQuantile(1 - p)
+// clean player's composite is centred on 0. p is clamped to
+// [pZClamp, 1-pZClamp] so the extremes stay finite.
+//
+// Do not clamp at half a pool step, 0.5/(n+1): that caps one column's z at
+// ~2.7 in a pool of 130, so one feature beyond the whole pool moves the
+// Stouffer sum over 23 correlated columns by only ~0.34, and a player past
+// every sample on the entire occlusion family could still read "low". An
+// empirical mid-p cannot go below 0.5/(n+1) on its own anyway; the tail and
+// beta-binomial p's can, and must be allowed to.
+func pToZ(p float64) float64 {
+	p = math.Min(math.Max(p, pZClamp), 1-pZClamp)
+	// Erfcinv, not NormalQuantile(1-p): 1-p rounds away a small p.
+	return math.Sqrt2 * math.Erfcinv(2*p)
 }
+
+// pZClamp keeps pToZ finite (z ~ 7.9).
+const pZClamp = 1e-15
 
 func roundPVal(p float64) float64 {
 	if p < 0.001 {
@@ -964,14 +1033,13 @@ func roundP(p *float64) *float64 {
 // perfectly correlated copies of one z give that z back once instead of
 // sqrt(m) times it. keys[i] names parts[i].
 //
-// Since Schema 6 the z's come from pToZ, unclamped, so a clean player's
-// composite is roughly N(0, 1). The old z-scores were clamped at 0 first,
-// which put a clean player's expected composite near +1.8 - a "warm" badge
-// fired for about one clean player in ten.
+// The z's come from pToZ, not clamped at 0, so a clean player's composite is
+// roughly N(0, 1); clamping each z at 0 first would put a clean player's
+// expected composite near +1.8 and fire a "warm" badge for about one clean
+// player in ten.
 //
-// A NEGATIVE r is still counted as 0: a correction for double counting must
-// never make anyone look MORE suspicious than the independent sum does. See
-// OVERWATCH_TEAM_INFO_PLAN.md, maths 7.
+// A NEGATIVE r is counted as 0: a correction for double counting must never
+// make anyone look MORE suspicious than the independent sum does.
 func correlatedStouffer(parts []float64, keys []string, corr map[[2]string]baselines.Corr) float64 {
 	if len(parts) == 0 {
 		return 0
@@ -991,6 +1059,41 @@ func correlatedStouffer(parts []float64, keys []string, corr map[[2]string]basel
 		}
 	}
 	return pymath.Sum(parts) / math.Sqrt(varSum)
+}
+
+// weightedStouffer is correlatedStouffer with a weight per part (the learned
+// combiner, combiner.go): sum(w_i z_i) / sqrt(sum_ij w_i w_j max(r_ij, 0)).
+// With every weight 1 it is exactly correlatedStouffer. Parts weighted 0 drop
+// out of both sums; if every weight is 0 the result is 0 (no evidence), never
+// a division by zero.
+func weightedStouffer(parts []float64, keys []string, ws []float64, corr map[[2]string]baselines.Corr) float64 {
+	allOne := true
+	for _, w := range ws {
+		if w != 1 {
+			allOne = false
+			break
+		}
+	}
+	if allOne {
+		return correlatedStouffer(parts, keys, corr)
+	}
+	num, varSum := 0.0, 0.0
+	for i, a := range keys {
+		num += ws[i] * parts[i]
+		for j, b := range keys {
+			if i == j {
+				varSum += ws[i] * ws[i]
+				continue
+			}
+			if r := corr[[2]string{a, b}].R; r > 0 {
+				varSum += ws[i] * ws[j] * r
+			}
+		}
+	}
+	if varSum <= 0 {
+		return 0
+	}
+	return num / math.Sqrt(varSum)
 }
 
 func nonNil(ss []string) []string {
@@ -1021,7 +1124,7 @@ func pseudoNFor(key string) int {
 	return defaultPseudoN
 }
 
-// meanFn is statistics.mean (see internal/pymath).
+// meanFn is the correctly rounded mean (see internal/pymath).
 func meanFn(vs []float64) (float64, bool) {
 	return pymath.Mean(vs)
 }
@@ -1037,10 +1140,8 @@ type roundSpan struct {
 
 // roundIndex answers "which round is this tick in".
 //
-// A kill moment gets its round from the kill row, but an occluded-tracking
-// streak carries only ticks - so it was stamped Round: nil and the moment
-// row rendered a bare "·" where every other row names its round, which is
-// the first thing you need to line a clip up against the match.
+// An occluded-tracking streak carries only ticks, so its round (the first
+// thing needed to line a clip up against the match) is looked up here.
 type roundIndex []roundSpan
 
 // newRoundIndex builds the lookup from the match JSON's rounds[]. A round
@@ -1118,10 +1219,9 @@ type occSpan struct {
 // for the rate features but wrong for a list of things to watch: one stretch
 // of a player holding an angle with two enemies behind the same wall becomes
 // two streaks over almost the same ticks, and so two moments, two rows, and
-// two CS2 launches to record what is the same footage. Measured on
-// de_mirage_20260917_2220_mm, one player's six listed streaks were really
-// four stretches - 83907-84154 overlapped 84025-84190, and 84238-84573
-// wholly contained 84267-84491.
+// two CS2 launches to record what is the same footage (e.g. six listed
+// streaks that are really four stretches: 83907-84154 overlapping
+// 84025-84190, and 84238-84573 wholly containing 84267-84491).
 //
 // Merging happens HERE and not in the extractor on purpose: the per-pair
 // counters feed occl_track_rate and must keep counting pairs, and doing it
@@ -1248,16 +1348,32 @@ func containsString(ss []string, s string) bool {
 	return false
 }
 
-// buildMoments matches analysis/overwatch.py's per-player reviewable-moments
-// block: flagged kills + longest occluded-tracking streaks.
+// buildMoments picks one player's reviewable moments: flagged kills +
+// longest occluded-tracking streaks.
 func buildMoments(pid string, kills []features.RawKill, extras *features.Extras, flickP95 *float64,
 	roundStartByNum map[int]int, rounds roundIndex, occl map[string]features.RawOcclusion,
 	names map[string]string) []Moment {
+	out, _ := buildMomentsPool(pid, kills, extras, flickP95, roundStartByNum, rounds, occl, names)
+	return out
+}
+
+// buildMomentsPool is buildMoments plus the candidates that missed the cut:
+// up to MaxMomentPool more kills and MaxMomentPool/2 more streaks, each list
+// in its own rank order. The first result is exactly buildMoments'.
+func buildMomentsPool(pid string, kills []features.RawKill, extras *features.Extras, flickP95 *float64,
+	roundStartByNum map[int]int, rounds roundIndex, occl map[string]features.RawOcclusion,
+	names map[string]string) ([]Moment, []Moment) {
 
 	flickByKill := map[int]float64{}
+	modelByKill := map[int]float64{} // only kills that reached the model's threshold
 	if extras != nil {
 		for _, kf := range extras.KillFlicks {
 			flickByKill[kf.KillIdx] = kf.Flick
+		}
+		for _, km := range extras.KillModel {
+			if km.Flagged {
+				modelByKill[km.KillIdx] = km.Prob
+			}
 		}
 	}
 
@@ -1266,21 +1382,28 @@ func buildMoments(pid string, kills []features.RawKill, extras *features.Extras,
 		if k.AttackerID != pid {
 			continue
 		}
-		var reasons []string
+		var reasons, keys []string
 		if k.ThroughSmoke {
-			reasons = append(reasons, "through smoke")
+			reasons, keys = append(reasons, "through smoke"), append(keys, ReasonSmoke)
 		}
 		if k.Penetrated > 0 {
-			reasons = append(reasons, "wallbang")
+			reasons, keys = append(reasons, "wallbang"), append(keys, ReasonWallbang)
 		}
 		if k.AttackerBlind {
-			reasons = append(reasons, "while flashed")
+			reasons, keys = append(reasons, "while flashed"), append(keys, ReasonFlashed)
 		}
 		if k.NoScope {
-			reasons = append(reasons, "noscope")
+			reasons, keys = append(reasons, "noscope"), append(keys, ReasonNoscope)
 		}
 		if flick, ok := flickByKill[i]; ok && flickP95 != nil && flick >= *flickP95 {
-			reasons = append(reasons, itoaFloat(flick)+"°/tick flick")
+			reasons, keys = append(reasons, itoaFloat(flick)+"°/tick flick"), append(keys, ReasonFlick)
+		}
+		modelP, modelFlag := modelByKill[i]
+		var prob *float64
+		if modelFlag {
+			reasons, keys = append(reasons, "model "+itoa(int(math.Round(modelP*100)))+"%"), append(keys, ReasonModel)
+			pr := stats.RoundTo(modelP, 4)
+			prob = &pr
 		}
 		if k.Headshot && len(reasons) > 0 {
 			reasons = append(reasons, "HS")
@@ -1288,8 +1411,15 @@ func buildMoments(pid string, kills []features.RawKill, extras *features.Extras,
 		if len(reasons) == 0 {
 			continue
 		}
+		// The round comes from the kill's tick, as the streak moments do. The
+		// extractor's own number advances when a round ENDS, so a kill in the
+		// seconds after the end would carry the next round - whose start would
+		// then clamp the clip past its own end.
+		round := k.Round
 		var roundStart *int
-		if rs, ok := roundStartByNum[k.Round]; ok {
+		if num, st, _ := rounds.at(k.Tick); num != nil {
+			round, roundStart = *num, st
+		} else if rs, ok := roundStartByNum[k.Round]; ok {
 			roundStart = &rs
 		}
 		startTick, endTick := clipwindow.ForKill(k.Tick, roundStart)
@@ -1297,11 +1427,14 @@ func buildMoments(pid string, kills []features.RawKill, extras *features.Extras,
 		if k.ThroughSmoke || k.AttackerBlind {
 			weight += 2
 		}
-		round := k.Round
+		if modelFlag {
+			weight += modelP // among model-flagged kills, the surer ones first
+		}
 		killMoments = append(killMoments, moment{
 			Moment: Moment{
 				Tick: k.Tick, Round: &round, StartTick: startTick, EndTick: endTick,
 				Label: "Kill (" + k.Weapon + ")", Detail: joinComma(reasons),
+				Kind: MomentKill, Reasons: keys, Weight: stats.RoundTo(weight, 4), Prob: prob,
 			},
 			weight: weight,
 		})
@@ -1319,12 +1452,11 @@ func buildMoments(pid string, kills []features.RawKill, extras *features.Extras,
 				}
 				who = append(who, n)
 			}
-			// The clip gets the same lead-in a kill moment gets. A streak
-			// clip used to start on the first tracked frame, so the thing
-			// being judged was already underway at frame 0 - and the
-			// re-asserted POV does not even land until frame 8. ForKillSpan
-			// is the right shape for it: one before/after buffer around a
-			// span, clamped to the round.
+			// The clip gets the same lead-in a kill moment gets: starting on
+			// the first tracked frame would put the thing being judged
+			// already underway at frame 0, and the re-asserted POV does not
+			// land until frame 8. ForKillSpan is the right shape for it: one
+			// before/after buffer around a span, clamped to the round.
 			rnd, roundStart, roundEnd := rounds.at(s.startTick)
 			startTick, endTick := clipwindow.ForKillSpan(s.startTick, s.endTick, roundStart, roundEnd)
 			// Ranked by how long it lasted AND how unexplained it was: a
@@ -1352,6 +1484,7 @@ func buildMoments(pid string, kills []features.RawKill, extras *features.Extras,
 					Tick: s.startTick, Round: rnd, StartTick: startTick, EndTick: endTick,
 					Label:  occStreakLabel,
 					Detail: detail,
+					Kind:   MomentTrack, Reasons: []string{ReasonTrack}, Weight: stats.RoundTo(weight, 4),
 				},
 				weight: weight,
 			})
@@ -1375,13 +1508,23 @@ func buildMoments(pid string, kills []features.RawKill, extras *features.Extras,
 	for i := 0; i < take1; i++ {
 		out = append(out, killMoments[i].Moment)
 	}
+	nStreaks := 0
 	for i := 0; i < half && i < len(streakMoments); i++ {
 		out = append(out, streakMoments[i].Moment)
+		nStreaks++
 	}
 	if len(out) > MaxMoments {
 		out = out[:MaxMoments]
 	}
-	return out
+
+	pool := []Moment{}
+	for i := take1; i < len(killMoments) && i < take1+MaxMomentPool; i++ {
+		pool = append(pool, killMoments[i].Moment)
+	}
+	for i := nStreaks; i < len(streakMoments) && i < nStreaks+MaxMomentPool/2; i++ {
+		pool = append(pool, streakMoments[i].Moment)
+	}
+	return out, pool
 }
 
 func joinComma(ss []string) string {
@@ -1392,17 +1535,14 @@ func itoa(n int) string {
 	return strconv.Itoa(n)
 }
 
-// itoaFloat formats a flick speed with Python's f"{flick:.0f}" rounding
-// (round-half-to-even at the ones place) - built on RoundHalfEven rather
-// than fmt's own rounding so this stays pinned to the same Python-parity
-// rule as every other rounded value in this port (see GO_MIGRATION.md's
-// Risk #1).
+// itoaFloat formats a flick speed with no decimals, rounding half to even
+// (stats.RoundHalfEven) like every other rounded value in the app.
 func itoaFloat(f float64) string {
 	return itoa(int(stats.RoundHalfEven(f)))
 }
 
-// itoaFloat1 formats a mean angle with Python's f"{v:.1f}" (one decimal,
-// round-half-to-even).
+// itoaFloat1 formats a mean angle with one decimal (exact decimal rounding,
+// ties to even).
 func itoaFloat1(f float64) string {
 	return strconv.FormatFloat(stats.RoundTo(f, 1), 'f', 1, 64)
 }

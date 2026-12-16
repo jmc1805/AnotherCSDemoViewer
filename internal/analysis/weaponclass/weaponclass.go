@@ -1,16 +1,11 @@
-// Package weaponclass is the Go destination for the weapon_class() leaf
-// function of analysis/moments.py - split out ahead of the rest of that
-// file (Phase 3 in GO_MIGRATION.md) because analysis/features.py's
-// compute_timing_features() imports weapon_class() from moments.py and
-// Phase 2 (this package's caller) lands before Phase 3. When moments.go is
-// built, it should import this package rather than redeclaring the map -
-// the same unification GO_MIGRATION.md §3.6 already did for clipwindow.
+// Package weaponclass maps a weapon name to its class ("rifle", "smg",
+// ...). A leaf package shared by internal/analysis/moments and
+// internal/analysis/features.
 package weaponclass
 
 import "strings"
 
-// weaponClassMap matches analysis/moments.py's _WEAPON_CLASS table exactly -
-// keep both in sync until moments.go unifies them.
+// weaponClassMap is lower-cased weapon name (without "weapon_") -> class.
 var weaponClassMap = map[string]string{
 	"ak47": "rifle", "m4a4": "rifle", "m4a1_silencer": "rifle", "galilar": "rifle",
 	"famas": "rifle", "sg556": "rifle", "aug": "rifle",
@@ -28,7 +23,7 @@ var weaponClassMap = map[string]string{
 }
 
 // Class returns e.g. "weapon_ak47" -> "rifle". Unknown weapons become
-// "other", never a guess. Matches analysis/moments.py's weapon_class().
+// "other", never a guess.
 func Class(weapon string) string {
 	w := strings.ToLower(weapon)
 	w = strings.TrimPrefix(w, "weapon_")

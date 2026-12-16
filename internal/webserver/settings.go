@@ -16,7 +16,7 @@ func (s *Server) source2ViewerCLIPath() string {
 	return filepath.Join(s.cfg.AnalysisDataDir, "source2viewer_cli")
 }
 
-// assetsInventory is _assets_inventory(): image counts per kind on disk.
+// assetsInventory is the image count per kind on disk.
 func (s *Server) assetsInventory() *pyval.Dict {
 	kinds := pyval.NewDict()
 	total := int64(0)
@@ -39,7 +39,8 @@ func isRegularFileOrLink(p string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// zonesInventory is _zones_inventory().
+// zonesInventory is the map-zone status for Settings: which maps have zone
+// data, which are calibrated, and which calibrated maps are missing zones.
 func (s *Server) zonesInventory() *pyval.Dict {
 	calibrated := assets.CalibratedMaps(s.cfg)
 	extracted := assets.ExtractedMaps(s.cfg)
@@ -96,6 +97,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, _ map[st
 		"total_bytes", total,
 		"overwatch_bin", isRegularFile(s.cfg.OverwatchBin),
 		"parser_bin", isRegularFile(s.cfg.ParserBin),
+		"can_quit", s.quit != nil,
 	)
 	cs, err := cliprecord.LoadSettings(s.cfg)
 	if err != nil {
@@ -149,7 +151,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, _ map[st
 	})
 }
 
-// bodyText is Python's (body.get(key) or "").strip().
+// bodyText is body[key] as text, trimmed; "" when absent or falsy.
 func bodyText(body *pyval.Dict, key string) string {
 	v := body.GetOr(key, nil)
 	if !pyval.Truthy(v) {
@@ -231,6 +233,10 @@ func (s *Server) handleSettingsSource2Viewer(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	value := bodyText(body, "source2viewer_cli")
+	if value != "" && !assets.IsSource2ViewerCLIName(value) {
+		s.jsonError(w, http.StatusBadRequest, "That is not Source2Viewer-CLI: pick the Source2Viewer-CLI executable itself.")
+		return
+	}
 	if err := s.saveTextSetting(s.source2ViewerCLIPath(), value); err != nil {
 		s.fail(w, r, err)
 		return
@@ -243,7 +249,7 @@ func (s *Server) handleSettingsSource2Viewer(w http.ResponseWriter, r *http.Requ
 }
 
 // POST /delete/<filename> - a match, its chunks, caches and demo-map entry.
-// Answers the bare {'error': ...} shape (no 'ok' key), as app.py does.
+// Answers the bare {'error': ...} shape (no 'ok' key), which the page reads.
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, p map[string]string) {
 	filename := pyBasename(p["filename"])
 	if !strings.HasSuffix(filename, ".json") {
@@ -272,11 +278,15 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request, p map[stri
 			return
 		}
 	}
-	for _, cand := range []string{
-		filepath.Join(s.cfg.ProcessedDir, stem+".overwatch.json"),
+	cands := []string{
 		filepath.Join(s.cfg.OverwatchRawDir, stem+".json"),
 		filepath.Join(s.cfg.OverwatchRawDir, stem+".json.br"),
-	} {
+	}
+	for _, k := range CacheKinds { // every derived cache, plain or compressed
+		p := filepath.Join(s.cfg.ProcessedDir, stem+k.Suffix)
+		cands = append(cands, p, p+".br")
+	}
+	for _, cand := range cands {
 		if isRegularFile(cand) {
 			_ = os.Remove(cand)
 		}
@@ -307,9 +317,8 @@ func isDir(p string) bool {
 	return err == nil && info.IsDir()
 }
 
-// registerRoutes is app.py's route table. Order matters where rules
-// overlap: static segments are registered before variables, which is the
-// precedence Werkzeug gives these rules.
+// registerRoutes is the route table. Order matters where rules overlap:
+// static segments are registered before variables, so they win.
 func (s *Server) registerRoutes() {
 	// Upload / process
 	s.handle("POST", "/process", s.handleProcess)
@@ -342,11 +351,16 @@ func (s *Server) registerRoutes() {
 	s.handle("GET", "/overwatch", s.handleOverwatch)
 	s.handle("POST", "/overwatch/label", s.handleOverwatchLabel)
 	s.handle("POST", "/overwatch/match-label", s.handleOverwatchMatchLabel)
+	s.handle("POST", "/overwatch/moment-verdict", s.handleMomentVerdict)
+	s.handle("GET", "/overwatch/moment-verdicts", s.handleMomentVerdictReport)
 	s.handle("GET", "/overwatch/dashboard", s.handleOverwatchDashboard)
 	s.handle("GET", "/overwatch/dashboard/player", s.handleOverwatchDashboardPlayer)
 	s.handle("GET", "/overwatch/baselines", s.handleBaselineInventory)
 	s.handle("POST", "/overwatch/clear-baselines", s.handleClearBaselines)
 	s.handle("GET", "/overwatch/clear-baselines/status/{job_id}", s.handleJobStatus(s.baselineJobs))
+	s.handle("GET", "/overwatch/bans", s.handleBanStatus)
+	s.handle("POST", "/overwatch/bans/key", s.handleBanKey)
+	s.handle("POST", "/overwatch/bans/check", s.handleBanCheck)
 	// Utility rating
 	s.handle("GET", "/utility-rating", s.handleUtilityRating)
 	// Clips / watch
@@ -359,10 +373,24 @@ func (s *Server) registerRoutes() {
 	s.handle("GET", "/clips/custom", s.handleCustomClips)
 	s.handle("POST", "/clips/custom", s.handleCustomClipSave)
 	s.handle("POST", "/clips/custom/delete", s.handleCustomClipDelete)
+	// Recorded clip files (list + delete) - same ordering rule.
+	s.handle("GET", "/clips/recorded", s.handleRecordedClips)
+	s.handle("POST", "/clips/recorded/delete", s.handleRecordedClipsDelete)
 	s.handle("GET", "/clips/{match_id}/{filename}", s.handleClip)
+	// Callout regions for the browser (Multi Match Analyser).
+	s.handle("GET", "/map-zones", s.handleMapZones)
+	// Original demo files (Settings: Demo Files card).
+	s.handle("GET", "/demos/files", s.handleDemoFiles)
+	s.handle("POST", "/demos/files/delete", s.handleDemoFilesDelete)
+	s.handle("POST", "/demos/files/keep", s.handleDemoFilesKeep)
+	// The Media page (recorded clips + demo files).
+	s.handle("GET", "/media", s.handleMedia)
 	// Settings
 	s.handle("GET", "/settings", s.handleSettings)
 	s.handle("POST", "/settings/cs2-game-dir", s.handleSettingsCS2GameDir)
+	if s.quit != nil {
+		s.handle("POST", "/app/quit", s.handleQuit)
+	}
 	s.handle("POST", "/settings/clip-paths", s.handleSettingsClipPaths)
 	s.handle("POST", "/settings/source2viewer-path", s.handleSettingsSource2Viewer)
 	s.handle("POST", "/settings/extract-assets", s.handleExtractAssets)
@@ -379,7 +407,7 @@ func (s *Server) registerRoutes() {
 }
 
 // playerHighlightsPath matches /player/<path:name>/highlights for names that
-// themselves contain "/" (Werkzeug's path converter allows it).
+// themselves contain "/".
 func (s *Server) playerHighlightsPath(w http.ResponseWriter, r *http.Request, p map[string]string) {
 	rest := p["name"]
 	if !strings.HasSuffix(rest, "/highlights") || rest == "/highlights" {
@@ -399,10 +427,22 @@ func (s *Server) handleMatchPage(w http.ResponseWriter, r *http.Request, _ map[s
 	s.render(w, r, "match.html", map[string]any{"match_file": argOrNone(r, "match"), "nav_active": "match"})
 }
 
-// argOrNone is request.args.get(name): None when absent.
+// argOrNone is the query parameter's first value, or nil when absent.
 func argOrNone(r *http.Request, name string) any {
 	if v, ok := arg(r, name); ok {
 		return v
 	}
 	return nil
+}
+
+// handleQuit is POST /app/quit, registered only when Options.Quit is set. It
+// answers first and stops after, so the page sees its "ok" rather than a
+// dropped connection.
+func (s *Server) handleQuit(w http.ResponseWriter, _ *http.Request, _ map[string]string) {
+	s.writeJSON(w, http.StatusOK, pyval.NewDict("ok", true))
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	s.logger.Printf("stop requested from the Settings page")
+	go s.quit()
 }

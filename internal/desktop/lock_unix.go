@@ -8,7 +8,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// AcquireInstanceLock is acquire_instance_lock(): an open file with an
+// AcquireInstanceLock returns an open file with an
 // exclusive OS lock held, or (nil, nil) when another process holds it. See the
 // Windows sibling for why this is a lock and not a PID file.
 func AcquireInstanceLock(path string) (*os.File, error) {

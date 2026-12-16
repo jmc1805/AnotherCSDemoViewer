@@ -18,8 +18,8 @@
             background: var(--bg); color: var(--text); font-family: var(--font-ui);
             min-height: 100vh;
         }
-        /* Rail shell hosts page content in .app-content - re-apply the column
-           centering this page used to do on <body>. */
+        /* Rail shell hosts page content in .app-content - the column is
+           centred there, not on <body>. */
         .app-content { display: flex; flex-direction: column; align-items: center; }
         a { color: inherit; text-decoration: none; }
 
@@ -46,7 +46,7 @@
         #hero-rank .hero-rank-cap { font-size: 9px; letter-spacing: 2px; text-transform: uppercase; color: var(--dim); }
 
         /* The page's name, at the head of the live readout - the replayer's
-           rule. It used to be an <h1> above the canvas, a 32px row of map. */
+           rule. An <h1> above the canvas would cost a 32px row of map. */
         .hero-page {
             font-size: 11px; font-weight: 800; letter-spacing: 3px;
             text-transform: uppercase; color: var(--text); white-space: nowrap;
@@ -74,11 +74,11 @@
         /* .main-layout stretches its columns (map / #side) to equal height so the
            4 panels (Map/Rounds/Player/Display) read as peer boxes rather than the
            sidebar just trailing off shorter or longer than the canvas. */
-        .main-layout { display: flex; gap: 14px; align-items: stretch; width: 100%; max-width: 1320px; padding: 0 12px; }
+        .main-layout { display: flex; gap: 14px; align-items: stretch; width: 100%; max-width: 1540px; padding: 0 12px; }
 
         /* The canvas is sized by its COLUMN, never by a viewport expression.
-           It used to be `calc(100vw - 380px - var(--rail-w))` - the sidebar's
-           width hardcoded into the map's - so a quarter-width window asked for
+           A `calc(100vw - 380px - var(--rail-w))` - the sidebar's width
+           hardcoded into the map's - would make a quarter-width window ask for
            a canvas narrower than the rounding error. Flex already knows what is
            left after the sidebar; the max-width is only a ceiling. */
         /* NO `calc(100vh - N)` guard here, unlike the replayer. That guard buys
@@ -86,12 +86,15 @@
            and on this page it now costs twice: the control panel is exactly as
            tall as the map column (see #side), so a shorter map is also a
            shorter panel and more scrolling inside it. Flex hands the map
-           whatever the sidebar does not take; 860px is only a ceiling. */
-        .map-col { flex: 1 1 auto; min-width: 0; max-width: 860px; }
-        /* No card behind the map. The .panel box used to frame the canvas with
-           14px of padding and a border, which drew a box around a canvas that
-           already has its own edge and radius, and cost the map 30px of width.
-           The canvas now fills the column itself. */
+           whatever the sidebar does not take; 1024px - the canvas's own
+           backing size, past which it only blurs - is only a ceiling. The
+           1540px row cap (here and on the bands above and below) is what
+           lets it reach that beside a 460px #side. */
+        .map-col { flex: 1 1 auto; min-width: 0; max-width: 1024px; }
+        /* No card behind the map: the .panel box's padding and border would
+           draw a box around a canvas that already has its own edge and
+           radius, and cost the map 30px of width. The canvas fills the column
+           itself. */
         .map-col .panel {
             display: block; background: none; border: 0; padding: 0;
             border-radius: 0; overflow: visible;
@@ -219,8 +222,8 @@
         .tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
         .tab-panel { display: none; flex-direction: column; flex: 1 1 auto; min-height: 0; }
         .tab-panel.active { display: flex; }
-        /* The tab's content area. It used to scroll internally against a
-           fixed-height #side; see the NOTHING INSIDE IT SCROLLS note there. */
+        /* The tab's content area. It does not scroll internally; see the
+           NOTHING INSIDE IT SCROLLS note on #side. */
         .panel-body { flex: 1 1 auto; min-height: 0; }
         /* Wraps as whole items. Without flex-wrap the three parts of the Rounds
            title shrink instead, and each one breaks mid-phrase ("CLICK A ROUND
@@ -390,36 +393,35 @@
         .hud-range { flex: 1; min-width: 90px; accent-color: var(--accent); }
         .hud-val { font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); min-width: 3.2em; text-align: right; }
         .chk-inline input { accent-color: var(--accent); }
+        /* Zones row on a map without callout data: controls greyed, note shown. */
+        .toggle-row.na-zones .chk-inline { opacity: .35; pointer-events: none; }
+        .zone-none { flex-basis: 100%; font-size: 11px; color: var(--text-dim); padding-left: 60px; }
+        .zone-none a { color: var(--accent); }
 
-        /* ── Scope bar ───────────────────────────────────────────────────────
+        /* ── Scope (Matches tab) ─────────────────────────────────────────────
            The one control that says what this page is analysing. It governs
-           both halves of the page - the query AND the round rail - so it sits
-           above both rather than inside the Find tab with the query controls.
-           Buttons, not a select: four options that must be readable without
-           opening anything is the entire point. */
-        .scope-bar {
-            display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-            width: 100%; max-width: 1320px; padding: 8px 12px; margin: 10px 0 2px;
-        }
-        .sb-label {
-            font-size: 9px; letter-spacing: 2px; text-transform: uppercase; color: var(--dim);
-        }
-        .sb-segs { display: flex; gap: 4px; flex-wrap: wrap; }
+           both the query AND the round rail. It sat in a bar above the map; it
+           is the Matches tab now, the first step of the workflow. Buttons,
+           not a select: options that must be readable without opening
+           anything is the entire point. */
+        .sb-segs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
         .sb-seg {
-            font-family: var(--font-ui); font-size: 11px; letter-spacing: .5px;
-            padding: 4px 10px; border: 1px solid var(--border); background: var(--bg);
-            color: var(--text-dim); border-radius: var(--radius-sm); cursor: pointer;
+            font-family: var(--font-ui); font-size: 12px; font-weight: 600; letter-spacing: .3px;
+            padding: 7px 13px; border: 1px solid var(--border); background: var(--bg);
+            color: var(--text); border-radius: var(--radius-md); cursor: pointer;
+            transition: border-color .12s, background .12s, transform .12s;
         }
-        .sb-seg:hover { color: var(--accent); border-color: var(--accent); }
-        .sb-seg.on { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+        .sb-seg:hover { border-color: var(--accent); transform: translateY(-1px); }
+        .sb-seg.on { background: var(--accent); border-color: var(--accent); color: var(--bg);
+                     box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
         /* Which radar the page draws. Under an all-maps scope it repoints the
            canvas without touching the question; otherwise it is the map scope.
            Either way it is a navigation - MATCHES and the radar are
            server-provided per map. */
         .sb-map {
-            padding: 3px 6px; background: var(--bg); border: 1px solid var(--border);
-            border-radius: var(--radius-sm); color: var(--text-dim);
-            font-family: var(--font-ui); font-size: 10px;
+            padding: 5px 8px; background: var(--bg); border: 1px solid var(--border);
+            border-radius: var(--radius-sm); color: var(--text);
+            font-family: var(--font-ui); font-size: 12px;
         }
         .sb-map:focus { outline: none; border-color: var(--accent); color: var(--text); }
         /* Per-match "analyse only this" in the round rail. */
@@ -430,10 +432,7 @@
         .mscope:hover { color: var(--accent); }
         .mscope.on { color: var(--accent); }
 
-        .sb-what {
-            font-family: var(--font-ui); font-size: 10px; color: var(--dim);
-            flex: 1; min-width: 140px;
-        }
+        .sb-what { font-family: var(--font-ui); font-size: 11px; color: var(--text-dim); line-height: 1.4; }
         .rail-scope { font-family: var(--font-ui); font-size: 9px; color: var(--dim); }
         /* ── Flow strip ──────────────────────────────────────────────────────
            Steps 2-4 of the page's flow, under the scope bar (step 1). Each
@@ -448,7 +447,7 @@
         }
         .flow {
             display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-            width: 100%; max-width: 1320px; padding: 0 12px; margin: 0 0 8px;
+            width: 100%; max-width: 1540px; padding: 0 12px; margin: 0 0 8px;
         }
         .flow-step {
             display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%;
@@ -471,7 +470,6 @@
         }
         @media (prefers-reduced-motion: reduce) { .flow-step.pulse { animation: none; } }
         .flow-arrow { color: var(--dimmer); font-size: 12px; }
-        .scope-bar .flow-num { margin-right: -4px; }
 
         /* One line under a tab's title saying what that tab changes - the
            question (Find) or the map (the rest). */
@@ -613,8 +611,8 @@
         /* 155px, and the number is measured, not chosen. `columns: <width>` is
            a MINIMUM: if two of them plus the gutter don't fit, you silently get
            one column and the rule saves nothing at all. The sidebar's content
-           box is 392px at 1920 (it gives up its 460px max so the map can have
-           860) and 334px at 960 - where it is pinned against the map's own
+           box is wider at 1920 (#side gets its full 460px under the 1540px row
+           cap) and 334px at 960 - where it is pinned against the map's own
            floor, so that is the width the number has to clear. Two 155s and a
            12px gutter need 322. */
         #q-facets { columns: 155px; column-gap: 12px; }
@@ -721,7 +719,7 @@
            columns of digits line up. What is still 9-10px here is a caption or
            a unit label attached to something bigger. */
         #results-wrap {
-            width: 100%; max-width: 1320px; padding: 0 12px;
+            width: 100%; max-width: 1540px; padding: 0 12px;
             margin-top: 14px; margin-bottom: 28px;
             font-variant-numeric: tabular-nums;
         }
@@ -733,11 +731,10 @@
         .q-actions { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; }
         #q-aggregates { margin-bottom: 14px; }
 
-        /* Headline stats. The four counts and the means used to be .meta-pill
-           chips - 11px, label and value on one line, the same chip the hero
-           band uses for "17 rounds" - so the single most important number on
-           the page (how many moments matched) was set in the same size as its
-           own caption. A tile puts the number first at 22px with the unit under
+        /* Headline stats as tiles, not .meta-pill chips: a chip (11px, label
+           and value on one line) would set the single most important number
+           on the page (how many moments matched) in the same size as its own
+           caption. A tile puts the number first at 22px with the unit under
            it, which is what makes the strip readable at a glance instead of
            only on inspection. */
         .q-stats { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
@@ -749,6 +746,16 @@
         .q-stat-v { font-family: var(--font-mono); font-size: 22px; line-height: 1; color: var(--text); }
         .q-stat.accent .q-stat-v { color: var(--accent); }
         .q-stat-l { font-size: 10px; letter-spacing: 2px; text-transform: uppercase; color: var(--dim); }
+        /* Per-kind tiles and rate rows filter on click - same on/neg states as a facet chip. */
+        .q-stat-btn { cursor: pointer; font: inherit; text-align: left; }
+        .q-stat-btn:hover { border-color: var(--accent); }
+        .q-stat-btn.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--panel)); }
+        .q-stat-btn.neg { border-color: #ff5d5d; }
+        .q-stat-btn.neg .q-stat-l { color: #ff5d5d; text-decoration: line-through; }
+        .q-rate-btn { cursor: pointer; border-radius: var(--radius-md); }
+        .q-rate-btn:hover .q-rate-l { color: var(--text); }
+        .q-rate-btn.on .q-rate-l { color: var(--accent); }
+        .q-rate-btn.neg .q-rate-l { color: #ff5d5d; text-decoration: line-through; }
 
         /* min(390px, 100%) rather than a bare 390px: auto-fill lays a track at the
            stated minimum even when the container is narrower than it, so on a
@@ -757,6 +764,13 @@
         .q-rate { display: flex; align-items: center; gap: 10px; font-family: var(--font-mono); font-size: 12px; }
         .q-rate.thin { opacity: .55; }
         .q-rate-l { color: var(--text-dim); min-width: 132px; }
+        /* "Duels won %" with nobody singled out: ~50% by construction, so the
+           number is muted and the label says what would make it mean something. */
+        .q-rate.hollow .q-rate-bar, .q-rate.hollow .q-rate-v, .q-rate.hollow .q-rate-n { opacity: .4; }
+        .q-rate-note {
+            display: block; max-width: 220px; margin-top: 2px;
+            font-family: var(--font-ui); font-size: 10px; line-height: 1.3; color: var(--dim);
+        }
         /* The bar shows the Wilson interval as a wide faint span with the point
            estimate marked inside it - a 3/4 and a 300/400 look different here,
            which is the entire point. Tall enough that the span is a shape you
@@ -830,9 +844,8 @@
 
         /* Moment rows come from static/momentrow.css (loaded by _shell.html) -
            the same component the match page's Highlights tab and the player
-           page's reel draw. This page used to restate the whole block, which
-           is precisely the drift that extraction was meant to end; all that is
-           left here is the one thing this surface genuinely wants differently:
+           page's reel draw. All that is here is the one thing this surface
+           genuinely wants differently:
            BIGGER ROWS. A result list is the output of an analysis tool and gets
            read, not glanced at, so it sets --mr-fs and every part of the row
            scales with it. */
@@ -844,7 +857,7 @@
         #q-results .m-match { max-width: 14em; overflow: hidden; text-overflow: ellipsis; }
 
         /* Playback */
-        #controls-wrap { width: 100%; max-width: 1320px; margin-top: 12px; margin-bottom: 28px; padding: 0 12px; }
+        #controls-wrap { width: 100%; max-width: 1540px; margin-top: 12px; margin-bottom: 28px; padding: 0 12px; }
         /* ── Timeline: a band, not a line ─────────────────────────────────────
            Same design as the replayer's (index.html), round-relative: the
            rounds on the map are overlaid, not played in sequence, so where
@@ -1021,7 +1034,6 @@
             .hero-map-ico { height: 32px; }
             .hero-map-name { font-size: 20px; letter-spacing: 1px; }
             .hero-pills { margin-left: 0; }
-            .scope-bar { padding: 8px 10px; }
             #controls-wrap, #results-wrap, .main-layout { padding: 0 10px; }
             /* 10 square buttons across a 620px column are 60px each; across a
                340px one they are 30px and the round number stops being
@@ -1030,6 +1042,157 @@
             .round-grid { grid-template-columns: repeat(6, 1fr); }
             .q-rate-l { min-width: 0; }
             .q-rate-n { min-width: 0; }
+        }
+
+        /* ── The workflow, made visible ────────────────────────────────────
+           Matches tab → Find (What · Question · Who · Refine) → Results →
+           Insight. Every choice has a solid selected state, so a selected
+           value is easy to tell from the rest, and each step has a
+           heading. */
+
+        /* Section = one step of the tab, with an accent rule on its heading. */
+        .q-sec { margin-bottom: 12px; }
+        .q-sec-h {
+            display: flex; align-items: center; gap: 8px; margin-bottom: 7px;
+            font-size: 10px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase;
+            color: var(--text); padding-left: 8px; border-left: 2px solid var(--accent);
+        }
+        .q-sec-h .mini, .q-sec-h .q-any { margin-left: auto; text-transform: none; letter-spacing: .5px; font-weight: 400; }
+        .q-question { font-size: 12px; letter-spacing: 1px; color: var(--accent); text-transform: none; font-family: var(--font-ui); font-weight: 600; }
+        .q-fixed { border-bottom: none; padding-bottom: 0; }
+
+        /* Active filters: the question so far, always at the top. */
+        .q-activebox {
+            margin-bottom: 12px; padding: 8px 10px;
+            border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+            background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+            border-radius: var(--radius-md);
+        }
+        .q-activebox[hidden] { display: none; }
+        .q-activehead {
+            display: flex; align-items: center; gap: 6px; margin-bottom: 6px;
+            font-size: 10px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: var(--accent);
+        }
+        .q-activehead .mini { margin-left: auto; text-transform: none; letter-spacing: .5px; font-weight: 400; }
+        .q-active-n { font-family: var(--font-mono); letter-spacing: 0; padding: 0 6px; border-radius: var(--radius-pill);
+                      background: var(--accent); color: var(--bg); }
+        .q-activebox .q-chip { font-size: 11px; padding: 4px 8px; background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
+        .q-activebox .q-chip .q-chip-x, .q-activebox .q-chip .q-chip-neg { color: color-mix(in srgb, var(--bg) 70%, transparent); }
+        .q-activebox .q-chip .q-chip-x:hover { color: var(--bg); }
+        .q-activebox .q-chip.neg { background: color-mix(in srgb, #ff5d5d 22%, var(--panel)); color: #ffb3b3; border-color: #ff5d5d; }
+        .q-activebox .q-chip.neg .q-chip-neg, .q-activebox .q-chip.neg .q-chip-x { color: #ffb3b3; }
+        .q-activebox .q-chip .q-alt { color: var(--text); }
+
+        /* What: one big button per kind of moment, then its variants. */
+        .q-units { display: flex; flex-direction: column; gap: 6px; margin-bottom: 7px; }
+        .q-ugroups { display: flex; flex-wrap: wrap; gap: 5px; }
+        .q-ugroup {
+            font-family: var(--font-ui); font-size: 12px; font-weight: 600;
+            padding: 7px 12px; border: 1px solid var(--border); background: var(--bg);
+            color: var(--text); border-radius: var(--radius-md); cursor: pointer;
+            transition: border-color .12s, background .12s, transform .12s;
+        }
+        .q-ugroup:hover { border-color: var(--accent); transform: translateY(-1px); }
+        .q-ugroup.on { background: var(--accent); border-color: var(--accent); color: var(--bg);
+                       box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+        .q-usubs { display: inline-flex; flex-wrap: wrap; align-self: flex-start; padding: 3px;
+                   background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-md); gap: 2px; }
+        .q-usub {
+            font-family: var(--font-ui); font-size: 11px; padding: 4px 11px; border: none;
+            background: transparent; color: var(--text-dim); border-radius: var(--radius-sm); cursor: pointer;
+        }
+        .q-usub:hover { color: var(--text); }
+        .q-usub.on { background: color-mix(in srgb, var(--accent) 22%, var(--panel)); color: var(--accent); font-weight: 700; }
+
+        /* Presets and facets: a step larger, brighter text, solid selection. */
+        .q-preset { font-size: 11px; padding: 4px 9px; color: var(--text); }
+        .q-preset:hover { background: color-mix(in srgb, var(--accent) 12%, var(--bg)); }
+        .q-facet, .q-flag { font-size: 11px; padding: 4px 8px; color: var(--text); transition: border-color .12s, background .12s; }
+        .q-facet:hover, .q-flag:hover { background: color-mix(in srgb, var(--accent) 12%, var(--bg)); }
+        .q-facet.on, .q-flag.on { font-weight: 700; background: var(--accent); color: var(--bg);
+                                  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
+        .q-facet.neg, .q-flag.neg { background: color-mix(in srgb, #ff5d5d 12%, var(--bg)); }
+        .q-facet-n { font-size: 10px; }
+        .q-group-title { color: var(--text-dim); font-weight: 700; }
+        /* Numbers (was Man count): three chips that read as one switch. */
+        .q-num { min-width: 64px; justify-content: center; }
+        .q-refine > .q-sec-h { margin-bottom: 9px; }
+        .q-picker { border-top: none; margin-top: 0; padding-top: 0; }
+        .q-picker > summary.q-sec-h { font-size: 10px; color: var(--text); }
+        .q-picker > summary.q-sec-h::before { content: none; }
+        .q-picker:not([open]) > summary.q-sec-h::after { content: '▸ show'; margin-left: auto; color: var(--dim); letter-spacing: 1px; font-weight: 400; }
+        .q-roles .mini { font-size: 11px; padding: 3px 10px; }
+        /* A .mini that is a <button> would otherwise wear the browser's light
+           default background. .mini.on (more specific) keeps its fill. */
+        button.mini { background: transparent; font-family: var(--font-ui); }
+        /* Five tabs since Matches joined: tighter, and wrapping rather than
+           clipping the last one on a narrow sidebar. */
+        .tab-bar { flex-wrap: wrap; gap: 0 2px; }
+        .tab-btn { letter-spacing: 1.2px; padding: 9px 7px 8px; }
+        .q-facets-empty { column-span: all; font-family: var(--font-ui); font-size: 11px; color: var(--text-dim); line-height: 1.45; }
+
+        /* Matches tab list. */
+        .m-maprow { display: flex; align-items: center; gap: 8px; margin-bottom: 8px;
+                    font-size: 10px; letter-spacing: 2px; text-transform: uppercase; color: var(--text-dim); }
+        .m-maprow[hidden] { display: none; }
+        .m-list { display: flex; flex-direction: column; gap: 4px; }
+        .m-row {
+            display: flex; align-items: center; gap: 8px; padding: 7px 9px; cursor: pointer;
+            border: 1px solid var(--border-soft); border-radius: var(--radius-md); background: var(--bg);
+            transition: border-color .12s, background .12s;
+        }
+        .m-row:hover { border-color: var(--accent); }
+        .m-row.on { border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+                    background: color-mix(in srgb, var(--accent) 9%, var(--bg)); }
+        .m-row input { accent-color: var(--accent); margin: 0; cursor: pointer; flex: 0 0 auto; }
+        .m-row .mlabel { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+
+        /* Flow strip: every step is a button you can see is one. */
+        .flow-step { padding: 6px 12px; transition: border-color .12s, transform .12s; }
+        .flow-step:hover { transform: translateY(-1px); }
+        .flow-step.done { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+        .flow-step.next { box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold) 20%, transparent); }
+
+        /* Insight: the step after the results, impossible to miss. */
+        .q-insight {
+            margin: 4px 0 16px; padding: 12px 14px; border-radius: var(--radius-lg);
+            background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 10%, var(--panel)), var(--panel) 60%);
+            border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+        }
+        .q-insight-h {
+            display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap;
+            font-family: var(--font-ui); font-size: 13px; font-weight: 800; letter-spacing: 2px;
+            text-transform: uppercase; color: var(--text);
+        }
+        .q-insight-h .flow-num { width: 20px; height: 20px; font-size: 11px; background: var(--accent); color: var(--bg); }
+        .q-insight-sub { font-size: 11px; font-weight: 400; letter-spacing: .3px; text-transform: none; color: var(--text-dim); }
+        .q-insight-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+        .ins-btn {
+            font-family: var(--font-ui); font-size: 13px; font-weight: 700; letter-spacing: .3px;
+            padding: 9px 16px; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+            color: var(--text); border-radius: var(--radius-md); cursor: pointer;
+            transition: background .12s, transform .12s, box-shadow .12s;
+        }
+        .ins-btn:hover { transform: translateY(-1px); background: color-mix(in srgb, var(--accent) 26%, var(--bg)); }
+        .ins-btn.active { background: var(--accent); color: var(--bg);
+                          box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+        .ins-btn.ghost { border-color: var(--border); background: transparent; color: var(--text-dim); font-weight: 600; }
+        .ins-btn.ghost:hover { color: #ff9a9a; border-color: #ff5d5d; background: transparent; }
+        .q-insight-bd { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+        .q-insight-l { font-family: var(--font-ui); font-size: 10px; font-weight: 700; letter-spacing: 2px;
+                       text-transform: uppercase; color: var(--text-dim); padding-top: 7px; }
+        .q-bd-chips { display: flex; flex-wrap: wrap; gap: 5px; flex: 1; min-width: 0; }
+        .bd-chip {
+            font-family: var(--font-ui); font-size: 12px; font-weight: 600; padding: 5px 11px;
+            border: 1px solid var(--border); background: var(--bg); color: var(--text);
+            border-radius: var(--radius-pill); cursor: pointer; transition: border-color .12s, background .12s;
+        }
+        .bd-chip:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg)); }
+        .bd-chip.on { background: var(--accent); border-color: var(--accent); color: var(--bg);
+                      box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+        @media (prefers-reduced-motion: reduce) {
+            .q-ugroup, .sb-seg, .flow-step, .ins-btn { transition: none; }
+            .q-ugroup:hover, .sb-seg:hover, .flow-step:hover, .ins-btn:hover { transform: none; }
         }
     </style>
 {% endblock %}
@@ -1055,18 +1218,16 @@
     </div>
 </header>
 
-<!-- The page's flow, stated. Four parts users could not connect: which
-     matches (1), what to find (2), the results it gives (3) and what is on the
-     map (4). A query never touches the map by itself - rounds get there only
-     through an overlay - so the strip says so live. See analyserflow.logic.js. -->
-<section id="scope-bar" class="scope-bar">
-    <span class="flow-num">1</span>
-    <span class="sb-label" title="Which matches the question AND the map draw from">Matches</span>
-    <div class="sb-segs" id="sb-segs"></div>
-    <select class="sb-map" id="sb-map" style="display:none"></select>
-    <span class="sb-what" id="sb-what"></span>
-</section>
+<!-- The page's flow, stated: which matches (1, the Matches tab), what to
+     find (2, the Find tab), the results it gives (3) and the insight drawn
+     from them (4: a breakdown, a heatmap, rounds replayed on the map). A
+     query never touches the map by itself, so the strip says so live. See
+     analyserflow.logic.js. -->
 <nav id="flow" class="flow" aria-label="How this page works">
+    <button type="button" class="flow-step done" data-flow="matches">
+        <span class="flow-num">1</span><span class="flow-k">Matches</span><span class="flow-v" id="flow-matches">-</span>
+    </button>
+    <span class="flow-arrow" aria-hidden="true">→</span>
     <button type="button" class="flow-step" data-flow="find">
         <span class="flow-num">2</span><span class="flow-k">Find</span><span class="flow-v" id="flow-find">-</span>
     </button>
@@ -1076,7 +1237,7 @@
     </button>
     <span class="flow-arrow" aria-hidden="true">→</span>
     <button type="button" class="flow-step" data-flow="map">
-        <span class="flow-num">4</span><span class="flow-k">On the map</span><span class="flow-v" id="flow-map">-</span>
+        <span class="flow-num">4</span><span class="flow-k">Insight</span><span class="flow-v" id="flow-map">-</span>
     </button>
 </nav>
 
@@ -1107,58 +1268,91 @@
     <div id="side">
         <div class="panel">
             <div class="tab-bar">
+                <button class="tab-btn" data-side-tab="matches" title="Which matches the search and the map draw from">Matches <span class="tab-n" id="tab-matches-n"></span></button>
                 <button class="tab-btn active" data-side-tab="find" title="Ask a question - fills the results list">Find</button>
                 <button class="tab-btn" data-side-tab="rounds" title="Which rounds are drawn on the map">Map rounds <span class="tab-n" id="tab-rounds-n"></span></button>
                 <button class="tab-btn" data-side-tab="player" title="Which players are drawn on the map">Map players</button>
                 <button class="tab-btn" data-side-tab="display">Display</button>
             </div>
 
+            <!-- Matches: which matches the search AND the map draw from. The
+                 workflow starts here, so it is the first tab.
+                 renderScopeBar() fills #sb-segs/#sb-map/#sb-what,
+                 buildMatchChecklist() the list. -->
+            <div class="tab-panel" id="side-tab-matches">
+                <div class="panel-title"><span>Which matches</span></div>
+                <div class="tab-caption">What the search and the map draw from</div>
+                <div class="panel-body">
+                    <div class="q-sec">
+                        <div class="q-sec-h">Analyse</div>
+                        <div class="sb-segs" id="sb-segs"></div>
+                        <label class="m-maprow" id="m-maprow">Map
+                            <select class="sb-map" id="sb-map" style="display:none"></select></label>
+                        <div class="sb-what" id="sb-what"></div>
+                    </div>
+                    <div class="q-sec">
+                        <div class="q-sec-h"><span id="m-list-title">Matches</span>
+                            <button type="button" class="mini" id="m-all" title="Analyse every match on this map">Select all</button></div>
+                        <div class="m-list" id="m-list"></div>
+                        <div class="hint">Tick matches to analyse just those · <b>only</b> picks one</div>
+                    </div>
+                </div>
+            </div>
+
             <div class="tab-panel active" id="side-tab-find">
                 <div class="panel-title">
-                    <span id="q-summary">kills</span>
-                    <span class="mini" id="btnClearQuery" style="display:none">Clear</span>
+                    <span class="q-question" id="q-summary">kills</span>
                 </div>
                 <div class="tab-caption">Filters the results list · doesn't change the map
                     <a class="q-jump" id="q-jump" href="#results-wrap"></a></div>
                 <div class="q-fixed">
-                    <div class="q-row">
-                        <select id="q-unit" title="What one result row is"></select>
-                        <select id="q-sort" title="Result order">
-                            <option value="recent">newest match first</option>
-                            <option value="chrono">oldest first</option>
-                            <option value="impact">biggest moment first</option>
-                            <option value="t_into_round">earliest in the round</option>
-                        </select>
+                    <!-- What is being asked, always first and in one place. -->
+                    <div class="q-activebox" id="q-activebox" hidden>
+                        <div class="q-activehead">Filtering by <span class="q-active-n" id="q-active-n"></span>
+                            <button type="button" class="mini" id="btnClearQuery">Clear all</button></div>
+                        <div id="q-active" class="q-active"></div>
                     </div>
-                    <div class="q-start" id="q-start">Start with a question:</div>
-                    <div class="q-presets-row">
+                    <div class="q-sec">
+                        <div class="q-sec-h">What</div>
+                        <div class="q-units" id="q-units"></div>
+                        <div class="q-row">
+                            <select id="q-sort" title="Result order">
+                                <option value="recent">newest match first</option>
+                                <option value="chrono">oldest first</option>
+                                <option value="impact">biggest moment first</option>
+                                <option value="t_into_round">earliest in the round</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="q-sec">
+                        <div class="q-sec-h"><span class="q-start-l">Start with a question</span>
+                            <button type="button" id="q-any" class="q-any"
+                                title="Any-of mode: the next value you click joins the condition being built as an alternative (OR) instead of narrowing it">∨ any of</button></div>
                         <div id="q-presets" class="q-presets"></div>
-                        <button type="button" id="q-any" class="q-any"
-                            title="Any-of mode: the next value you click joins the condition being built as an alternative (OR) instead of narrowing it">∨ any of</button>
                     </div>
-                    <!-- Player picker. The facet list below can only offer
-                         players already in the result set, top 12 of them, so
-                         most of the corpus is unreachable from it and a
-                         two-player question can't be built at all. This is
-                         scoped to the matches in view and knows who was on
-                         whose team, which is what makes "with" and "against"
-                         mean something. -->
-                    <details class="q-picker" id="q-picker" open>
-                        <summary>Players</summary>
+                    <!-- Player picker: the one place to build "who", and the
+                         only place for pair questions (with / against). The
+                         facet list can only offer players already in the result
+                         set; this is scoped to the matches in view and knows
+                         who was on whose team. -->
+                    <details class="q-sec q-picker" id="q-picker" open>
+                        <summary class="q-sec-h">Who</summary>
                         <div class="mini-group q-roles" id="q-player-roles">
-                            <button type="button" class="mini on" data-role="player">subject</button>
-                            <button type="button" class="mini" data-role="with_player">with</button>
-                            <button type="button" class="mini" data-role="vs_player">against</button>
+                            <button type="button" class="mini on" data-role="player" title="The player whose moment it is">did it</button>
+                            <button type="button" class="mini" data-role="with_player" title="A teammate who was in the moment with them">with</button>
+                            <button type="button" class="mini" data-role="vs_player" title="An opponent the moment was against">against</button>
                         </div>
                         <input type="text" id="q-player-search" class="player-search"
                                placeholder="find a player…" autocomplete="off">
                         <div class="q-picker-list" id="q-player-list"></div>
                         <div class="q-picker-hint" id="q-player-hint"></div>
                     </details>
-                    <div id="q-active" class="q-active"></div>
                 </div>
-                <div class="panel-body" id="q-facets"></div>
-                <div class="hint">Click a value to filter &nbsp;&middot;&nbsp; Alt-click to exclude &nbsp;&middot;&nbsp; <b>∨ any of</b> to build an OR &nbsp;&middot;&nbsp; ¬ on a chip negates it</div>
+                <div class="q-sec q-refine">
+                    <div class="q-sec-h">Refine</div>
+                    <div class="panel-body" id="q-facets"></div>
+                </div>
+                <div class="hint">Click a value to filter &nbsp;&middot;&nbsp; click more to add (any of) &nbsp;&middot;&nbsp; Alt-click to exclude &nbsp;&middot;&nbsp; ¬ on a chip negates it</div>
             </div>
 
             <div class="tab-panel" id="side-tab-rounds">
@@ -1236,6 +1430,15 @@
                         <button class="tg" data-names="off" title="Hide all name labels">Off</button>
                     </div>
 
+                    <!-- Callout zones (static/zones.logic.js). Disabled, with the
+                         note shown, on a map whose zones were never extracted. -->
+                    <div class="toggle-row" id="zone-row">
+                        <span class="tlabel" title="The map's own named callouts (B Site, Top of Mid, ...), from Valve's env_cs_place regions">Zones</span>
+                        <label class="chk-inline" title="Add the callout each player is standing in to their name label, e.g. 'name · B Site'"><input type="checkbox" id="chkZoneLabels" checked> On labels</label>
+                        <label class="chk-inline" title="Draw every callout region faintly on the radar, with its name where it fits"><input type="checkbox" id="chkZoneOutlines"> Outlines</label>
+                        <span class="zone-none" id="zone-none" hidden>No callout data for this map - extract it in <a href="/settings">Settings</a>.</span>
+                    </div>
+
                     <!-- Multi-level maps only (Nuke, Vertigo). Hidden by
                          updateLayerButtons() on every other map - see
                          static/maplayers.logic.js. -->
@@ -1292,14 +1495,21 @@
     <div class="q-head">
         <h2 class="section-title">Results <span id="q-count"></span></h2>
         <span id="q-status"></span>
-        <label class="q-group-by">break down by
-            <select id="q-group" title="Split the current results and aggregate each bucket separately"></select>
-        </label>
-        <span class="q-actions">
-            <button class="tg" id="btnHeat" title="Paint the matched moments on the map - kills at the attacker's position, deaths at the victim's">🔥 Heatmap</button>
-            <button class="tg" id="btnAddAll" style="display:none">+ Overlay all</button>
-            <button class="tg" id="btnClearOverlay" style="display:none" title="Take every round back off the map (same as Clear all in the Rounds tab)">✕ Clear overlay</button>
-        </span>
+    </div>
+    <!-- Step 4, Insight: what to DO with the results, as its own band so it
+         is found. -->
+    <div class="q-insight" id="q-insight">
+        <div class="q-insight-h"><span class="flow-num">4</span>Insight
+            <span class="q-insight-sub">turn the results into an answer</span></div>
+        <div class="q-insight-actions">
+            <button class="ins-btn" id="btnHeat" title="Paint every matched moment on the map - kills at the attacker's position, deaths at the victim's">🔥 Heatmap on the map</button>
+            <button class="ins-btn" id="btnAddAll" style="display:none" title="Put the rounds these results happened in on the map and replay them together">▶ Replay rounds</button>
+            <button class="ins-btn ghost" id="btnClearOverlay" style="display:none" title="Take every round back off the map (same as Clear all in the Rounds tab)">✕ Clear map</button>
+        </div>
+        <div class="q-insight-bd">
+            <span class="q-insight-l" title="Split the results and compare each group - its own count and rates">Break down by</span>
+            <div class="q-bd-chips" id="q-bd-chips"></div>
+        </div>
     </div>
     <div id="q-aggregates"></div>
     <div id="q-breakdown"></div>
@@ -1362,6 +1572,7 @@
 <script src="{{ url_for('static', filename='analyserflow.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='timeline.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='maplayers.logic.js') }}"></script>
+<script src="{{ url_for('static', filename='zones.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='sound.logic.js') }}"></script>
 <script src="{{ url_for('static', filename='analyser.js') }}"></script>
 <script src="{{ url_for('static', filename='multi.js') }}"></script>
